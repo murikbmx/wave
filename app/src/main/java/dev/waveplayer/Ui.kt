@@ -1,0 +1,1048 @@
+package dev.waveplayer
+
+import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.foundation.layout.offset
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material3.Switch
+import androidx.compose.material.icons.rounded.Casino
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.draw.blur
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.draw.drawWithContent
+import coil3.compose.AsyncImage
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Lyrics
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+private const val OAUTH_URL =
+    "https://oauth.yandex.ru/authorize?response_type=token&client_id=23cabbbdc6cd418abb4b39c32c41195d"
+private val LikeRed = Color(0xFFFF4D6D)
+private const val MB = 1024L * 1024L
+
+@Composable
+fun WaveTheme(content: @Composable () -> Unit) {
+    MaterialTheme(
+        colorScheme = darkColorScheme(
+            primary = Color(0xFFB39DFF),
+            onPrimary = Color(0xFF1C1040),
+            secondary = Color(0xFFFF8FB1),
+            background = Color(0xFF0E0E13),
+            surface = Color(0xFF15151C),
+            surfaceVariant = Color(0xFF23232D),
+            surfaceContainer = Color(0xFF15151C),
+        ),
+    ) {
+        // Экраны вне Surface (полноэкранный плеер) иначе получают чёрный цвет текста и иконок.
+        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground, content = content)
+    }
+}
+
+@Composable
+fun Root() {
+    val loggedIn by Playback.loggedIn.collectAsState()
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(Unit) { Playback.messages.collect { snackbar.showSnackbar(it) } }
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        if (loggedIn) MainScreen(snackbar) else LoginScreen(snackbar)
+    }
+}
+
+// ---------------- Вход ----------------
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun LoginScreen(snackbar: SnackbarHostState) {
+    var showWeb by remember { mutableStateOf(false) }
+    var token by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    fun submit(t: String) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            val err = Playback.login(t)
+            busy = false
+            if (err != null) {
+                showWeb = false
+                snackbar.showSnackbar(err)
+            }
+        }
+    }
+
+    Scaffold(snackbarHost = { SnackbarHost(snackbar) }) { pad ->
+        if (showWeb && !busy) {
+            BackHandler { showWeb = false }
+            AndroidView(
+                modifier = Modifier.padding(pad).fillMaxSize(),
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        webViewClient = object : WebViewClient() {
+                            fun check(url: String?): Boolean {
+                                val t = url?.let { Regex("access_token=([^&]+)").find(it)?.groupValues?.get(1) }
+                                    ?: return false
+                                submit(t)
+                                return true
+                            }
+
+                            override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest) =
+                                check(r.url.toString())
+
+                            override fun onPageStarted(v: WebView, url: String?, favicon: Bitmap?) {
+                                if (check(url)) v.stopLoading()
+                            }
+                        }
+                        loadUrl(OAUTH_URL)
+                    }
+                },
+            )
+            return@Scaffold
+        }
+
+        Column(
+            Modifier.padding(pad).fillMaxSize().padding(24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            WaveOrb(size = 140.dp, animate = true) {
+                Icon(Icons.Rounded.GraphicEq, null, Modifier.size(56.dp), tint = Color.White)
+            }
+            Spacer(Modifier.height(24.dp))
+            Text("Волна", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+            Text(
+                "Плеер для Яндекс Музыки: «Моя волна» и «Мне нравится»",
+                textAlign = TextAlign.Center,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(32.dp))
+            if (busy) {
+                CircularProgressIndicator()
+            } else {
+                Button(onClick = { showWeb = true }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                    Text("Войти через Яндекс")
+                }
+                Spacer(Modifier.height(24.dp))
+                Text("или вставьте OAuth-токен", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = token,
+                    onValueChange = { token = it },
+                    singleLine = true,
+                    placeholder = { Text("y0_…") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { submit(token) },
+                    enabled = token.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Войти по токену") }
+            }
+        }
+    }
+}
+
+// ---------------- Главный экран ----------------
+
+enum class Tab(val label: String, val icon: ImageVector) {
+    WAVE("Моя волна", Icons.Rounded.GraphicEq),
+    LIKES("Мне нравится", Icons.Rounded.Favorite),
+    SEARCH("Поиск", Icons.Rounded.Search),
+    LIBRARY("Медиатека", Icons.Rounded.LibraryMusic),
+    SETTINGS("Настройки", Icons.Rounded.Settings),
+}
+
+/**
+ * Полноэкранный плеер как «шторка»: [pos] = 0 — открыт, 1 — свёрнут в мини-плеер.
+ * Тянется за пальцем в обе стороны, по отпусканию доезжает пружиной.
+ */
+class PlayerSheet(private val scope: kotlinx.coroutines.CoroutineScope) {
+    val pos = Animatable(1f)
+    var height = 1f
+    val visible get() = pos.value < 1f
+    val isOpen get() = pos.targetValue == 0f
+
+    private val spec = spring<Float>(dampingRatio = 0.85f, stiffness = 400f)
+
+    fun open() { scope.launch { pos.animateTo(0f, spec) } }
+    fun close() { scope.launch { pos.animateTo(1f, spec) } }
+    fun dragBy(dy: Float) { scope.launch { pos.snapTo((pos.value + dy / height).coerceIn(0f, 1f)) } }
+
+    /** Решаем по скорости броска, а если он медленный — по тому, куда дотянули. */
+    fun settle(velocity: Float) {
+        val open = when {
+            velocity < -800f -> true
+            velocity > 800f -> false
+            else -> pos.value < 0.5f
+        }
+        scope.launch { pos.animateTo(if (open) 0f else 1f, spring(dampingRatio = 0.85f, stiffness = 400f), velocity / height) }
+    }
+}
+
+@Composable
+fun Modifier.sheetDrag(sheet: PlayerSheet): Modifier = draggable(
+    orientation = Orientation.Vertical,
+    state = rememberDraggableState { sheet.dragBy(it) },
+    onDragStopped = { v -> sheet.settle(v) },
+)
+
+@Composable
+fun MainScreen(snackbar: SnackbarHostState) {
+    var tab by rememberSaveable { mutableStateOf(Tab.WAVE) }
+    val sheetScope = rememberCoroutineScope()
+    val sheet = remember { PlayerSheet(sheetScope) }
+    val current by Playback.current.collectAsState()
+    val playing by Playback.isPlaying.collectAsState()
+    // Пока играет музыка, фон главного экрана — размытая обложка; на паузе плавно гаснет.
+    val bgAlpha by animateFloatAsState(if (playing) 1f else 0f, tween(600), label = "bg")
+
+    Box(Modifier.fillMaxSize().onSizeChanged { sheet.height = it.height.toFloat().coerceAtLeast(1f) }) {
+        BlurredCover(current?.coverUrl, listOf(0.55f, 0.7f, 0.85f), bgAlpha)
+        Scaffold(
+            containerColor = Color.Transparent,
+            snackbarHost = { SnackbarHost(snackbar) },
+            bottomBar = {
+                Column {
+                    current?.let {
+                        // Свайп вверх по мини-плееру вытягивает полноэкранный плеер.
+                        Box(Modifier.sheetDrag(sheet).graphicsLayer { alpha = sheet.pos.value }) {
+                            MiniPlayer(it) { sheet.open() }
+                        }
+                    }
+                    NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.75f)) {
+                        Tab.entries.forEach { t ->
+                            NavigationBarItem(
+                                selected = tab == t,
+                                onClick = { tab = t; Nav.clear() },
+                                icon = { Icon(t.icon, null) },
+                                label = { Text(t.label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall) },
+                            )
+                        }
+                    }
+                }
+            },
+        ) { pad ->
+            Box(Modifier.padding(pad).fillMaxSize()) {
+                val top = Nav.stack.lastOrNull()
+                BackHandler(enabled = top != null && !sheet.isOpen) { Nav.pop() }
+                if (top != null) {
+                    // Экраны артиста/альбома/плейлиста — поверх вкладки, на непрозрачном фоне.
+                    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) { ScreenHost(top) }
+                } else when (tab) {
+                    Tab.WAVE -> WaveTab { sheet.open() }
+                    Tab.LIKES -> LikesTab()
+                    Tab.SEARCH -> SearchTab()
+                    Tab.LIBRARY -> LibraryTab()
+                    Tab.SETTINGS -> SettingsTab()
+                }
+            }
+        }
+        val c = current
+        if (c != null && sheet.visible) FullPlayer(c, sheet)
+    }
+}
+
+/** Размытая обложка на весь экран + затемнение сверху вниз (уровни [dim]), чтобы текст читался. */
+@Composable
+fun BlurredCover(url: String?, dim: List<Float>, alpha: Float = 1f) {
+    if (url == null || alpha <= 0f) return
+    Box(Modifier.fillMaxSize().graphicsLayer { this.alpha = alpha }) {
+        AsyncImage(
+            model = url,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = 1.3f; scaleY = 1.3f }.blur(80.dp),
+        )
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(dim.map { Color.Black.copy(alpha = it) })))
+    }
+}
+
+@Composable
+fun Cover(url: String?, modifier: Modifier, corner: Dp = 8.dp) {
+    Box(
+        modifier.clip(RoundedCornerShape(corner)).background(MaterialTheme.colorScheme.surfaceVariant),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(Icons.Rounded.MusicNote, null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
+        if (url != null) {
+            AsyncImage(
+                model = url,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
+
+@Composable
+fun WaveOrb(size: Dp, animate: Boolean, onClick: (() -> Unit)? = null, content: @Composable () -> Unit) {
+    val inf = rememberInfiniteTransition(label = "orb")
+    val pulse by inf.animateFloat(1f, 1.08f, infiniteRepeatable(tween(1400), RepeatMode.Reverse), label = "pulse")
+    val s = if (animate) pulse else 1f
+    var m = Modifier
+        .size(size)
+        .graphicsLayer { scaleX = s; scaleY = s }
+        .clip(CircleShape)
+        .background(Brush.linearGradient(listOf(Color(0xFF7C4DFF), Color(0xFFFF5C8A), Color(0xFFFFB86B))))
+    if (onClick != null) m = m.clickable(onClick = onClick)
+    Box(m, contentAlignment = Alignment.Center) { content() }
+}
+
+/** Перечёркнутое сердце — «не нравится»: дизлайк и переход к следующему треку. */
+@Composable
+fun DislikeButton(t: Track) {
+    IconButton(onClick = { Playback.dislike(t) }) {
+        Icon(painterResource(R.drawable.ic_heart_off), contentDescription = "Не нравится")
+    }
+}
+
+@Composable
+fun LikeButton(t: Track) {
+    val liked by Playback.likedIds.collectAsState()
+    val on = t.id in liked
+    IconButton(onClick = { Playback.toggleLike(t) }) {
+        Icon(
+            if (on) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+            contentDescription = "Мне нравится",
+            tint = if (on) LikeRed else LocalContentColor.current,
+        )
+    }
+}
+
+class Progress(val pos: Long, val dur: Long) {
+    val fraction: Float get() = if (dur > 0) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f
+}
+
+@Composable
+fun rememberProgress(): Progress {
+    var p by remember { mutableStateOf(Progress(0, 0)) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            val pl = Playback.player
+            val dur = pl.duration.takeIf { it > 0 } ?: Playback.current.value?.durationMs ?: 0L
+            p = Progress(pl.currentPosition, dur)
+            delay(500)
+        }
+    }
+    return p
+}
+
+fun fmtTime(ms: Long): String {
+    val s = (ms / 1000).coerceAtLeast(0)
+    return "%d:%02d".format(s / 60, s % 60)
+}
+
+fun fmtSize(bytes: Long): String =
+    if (bytes >= 1024 * MB) "%.1f ГБ".format(bytes / (1024.0 * MB)) else "${bytes / MB} МБ"
+
+/** Свайп влево — следующий трек, вправо — предыдущий. Содержимое тянется за пальцем. */
+@Composable
+fun Modifier.swipeTracks(key: Any): Modifier {
+    val offset = remember(key) { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    return this
+        .pointerInput(key) {
+            val threshold = size.width * 0.25f
+            detectHorizontalDragGestures(
+                onDragEnd = {
+                    val x = offset.value
+                    scope.launch {
+                        when {
+                            x < -threshold -> { offset.animateTo(-size.width.toFloat(), tween(150)); Playback.next() }
+                            x > threshold -> { offset.animateTo(size.width.toFloat(), tween(150)); Playback.prev() }
+                            else -> offset.animateTo(0f)
+                        }
+                    }
+                },
+                onDragCancel = { scope.launch { offset.animateTo(0f) } },
+            ) { change, dx ->
+                change.consume()
+                scope.launch { offset.snapTo(offset.value + dx) }
+            }
+        }
+        .offset { IntOffset(offset.value.roundToInt(), 0) }
+        .graphicsLayer { alpha = 1f - (abs(offset.value) / size.width.coerceAtLeast(1f)).coerceIn(0f, 0.7f) }
+}
+
+@Composable
+fun MiniPlayer(t: Track, onClick: () -> Unit) {
+    val playing by Playback.isPlaying.collectAsState()
+    val progress = rememberProgress()
+    Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.8f), modifier = Modifier.fillMaxWidth().swipeTracks(t.id).clickable(onClick = onClick)) {
+        Column {
+            LinearProgressIndicator(progress = { progress.fraction }, modifier = Modifier.fillMaxWidth().height(2.dp))
+            Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                Cover(t.coverUrl, Modifier.size(44.dp))
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    Text(t.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        t.artists, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                }
+                // Тот же порядок, что в полноэкранном плеере.
+                DislikeButton(t)
+                IconButton(onClick = Playback::prev) { Icon(Icons.Rounded.SkipPrevious, "Назад") }
+                IconButton(onClick = Playback::togglePlay) {
+                    Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Пауза")
+                }
+                IconButton(onClick = Playback::next) { Icon(Icons.Rounded.SkipNext, "Дальше") }
+                LikeButton(t)
+            }
+        }
+    }
+}
+
+// ---------------- Моя волна ----------------
+
+@Composable
+fun WaveTab(onOpen: () -> Unit) {
+    val source by Playback.source.collectAsState()
+    val playing by Playback.isPlaying.collectAsState()
+    val loading by Playback.waveLoading.collectAsState()
+    val current by Playback.current.collectAsState()
+    val active = source == Playback.Source.WAVE
+    val c = current
+
+    if (active && c != null) {
+        WaveNowPlaying(c, playing, onOpen)
+        return
+    }
+
+    Column(
+        Modifier.fillMaxSize().padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        WaveOrb(size = 220.dp, animate = false, onClick = Playback::startWave) {
+            if (loading) CircularProgressIndicator(color = Color.White)
+            else Icon(
+                Icons.Rounded.PlayArrow,
+                contentDescription = "Моя волна",
+                modifier = Modifier.size(80.dp),
+                tint = Color.White,
+            )
+        }
+        Spacer(Modifier.height(28.dp))
+        Text("Моя волна", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "Бесконечный поток рекомендаций по вашему вкусу",
+            textAlign = TextAlign.Center,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(20.dp))
+        WaveSettingsButton()
+    }
+}
+
+@Composable
+fun WaveSettingsButton() {
+    var show by remember { mutableStateOf(false) }
+    OutlinedButton(onClick = { show = true }) {
+        Icon(Icons.Rounded.Tune, null, Modifier.size(18.dp))
+        Spacer(Modifier.width(6.dp))
+        Text("Настроить")
+    }
+    if (show) WaveSettingsSheet { show = false }
+}
+
+/** «Моя волна» во время игры: исполнитель, большая обложка и кнопки под ней. */
+@Composable
+fun WaveNowPlaying(t: Track, playing: Boolean, onOpen: () -> Unit) {
+    val glass = Color.White.copy(alpha = 0.12f)
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        var showSettings by remember { mutableStateOf(false) }
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Text(
+                "Моя волна",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            IconButton(onClick = { showSettings = true }, modifier = Modifier.align(Alignment.CenterEnd)) {
+                Icon(Icons.Rounded.Tune, "Настроить волну")
+            }
+        }
+        if (showSettings) WaveSettingsSheet { showSettings = false }
+        Spacer(Modifier.weight(1f))
+        AnimatedContent(
+            targetState = t,
+            transitionSpec = { fadeIn(tween(300)) togetherWith fadeOut(tween(300)) },
+            contentKey = { it.id },
+            label = "wave-track",
+        ) { tr ->
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    tr.artists.ifEmpty { tr.title },
+                    style = MaterialTheme.typography.displaySmall,
+                    fontWeight = FontWeight.Black,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(12.dp))
+                val cutout = tr.artistCutoutUrl
+                if (cutout != null) {
+                    // Портрет исполнителя, снизу растворяется в фоне; поверх — маленькая обложка.
+                    Box(
+                        Modifier.fillMaxWidth().aspectRatio(1f).swipeTracks(tr.id).clickable(onClick = onOpen),
+                        contentAlignment = Alignment.BottomCenter,
+                    ) {
+                        AsyncImage(
+                            model = cutout,
+                            contentDescription = tr.artists,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                                .drawWithContent {
+                                    drawContent()
+                                    drawRect(
+                                        Brush.verticalGradient(0.6f to Color.Black, 1f to Color.Transparent),
+                                        blendMode = BlendMode.DstIn,
+                                    )
+                                },
+                        )
+                        Cover(tr.coverUrl, Modifier.fillMaxWidth(0.32f).aspectRatio(1f), corner = 14.dp)
+                    }
+                } else {
+                    Spacer(Modifier.height(8.dp))
+                    Cover(
+                        tr.coverUrl,
+                        Modifier
+                            .fillMaxWidth(0.85f)
+                            .aspectRatio(1f)
+                            .swipeTracks(tr.id)
+                            .clickable(onClick = onOpen),
+                        corner = 24.dp,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Surface(shape = CircleShape, color = glass, modifier = Modifier.size(60.dp)) {
+                Box(contentAlignment = Alignment.Center) { DislikeButton(t) }
+            }
+            Surface(
+                shape = CircleShape, color = glass,
+                modifier = Modifier.size(60.dp).clickable(onClick = Playback::togglePlay),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Пауза", Modifier.size(32.dp))
+                }
+            }
+            Surface(
+                shape = RoundedCornerShape(30.dp), color = glass,
+                modifier = Modifier.weight(1f).height(60.dp).clickable(onClick = onOpen),
+            ) {
+                Box(Modifier.padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
+                    Text(t.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Surface(shape = CircleShape, color = glass, modifier = Modifier.size(60.dp)) {
+                Box(contentAlignment = Alignment.Center) { LikeButton(t) }
+            }
+        }
+        Spacer(Modifier.weight(1f))
+    }
+}
+
+// ---------------- Мне нравится ----------------
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LikesTab() {
+    val likes by Playback.likes.collectAsState()
+    val loading by Playback.likesLoading.collectAsState()
+    val current by Playback.current.collectAsState()
+    val source by Playback.source.collectAsState()
+
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Мне нравится", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                Text("${likes.size} треков", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            IconButton(onClick = Playback::loadLikes, enabled = !loading) { Icon(Icons.Rounded.Refresh, "Обновить") }
+            FilledTonalButton(onClick = { Playback.playLikes(0, shuffled = true) }, enabled = likes.isNotEmpty()) {
+                Icon(Icons.Rounded.Shuffle, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Вперемешку")
+            }
+        }
+        // Потянуть список вниз — обновить «Мне нравится».
+        PullToRefreshBox(isRefreshing = loading, onRefresh = Playback::loadLikes, modifier = Modifier.fillMaxSize()) {
+            LazyColumn(Modifier.fillMaxSize()) {
+                itemsIndexed(likes, key = { _, t -> t.id }) { i, t ->
+                    TrackRow(t, isCurrent = source == Playback.Source.LIKES && current?.id == t.id) {
+                        Playback.playLikes(i)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun TrackRow(t: Track, isCurrent: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(enabled = t.available, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .alpha(if (t.available) 1f else 0.4f),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Cover(t.coverUrl, Modifier.size(48.dp))
+        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+            Text(
+                t.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                fontWeight = FontWeight.Medium,
+                color = if (isCurrent) MaterialTheme.colorScheme.primary else Color.Unspecified,
+            )
+            Text(
+                t.artists, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        val downloaded by Playback.downloadedIds.collectAsState()
+        val downloading by Playback.downloadingId.collectAsState()
+        when (t.id) {
+            downloading -> CircularProgressIndicator(Modifier.padding(end = 8.dp).size(14.dp), strokeWidth = 2.dp)
+            in downloaded -> Icon(
+                Icons.Rounded.DownloadDone, "Скачан",
+                Modifier.padding(end = 8.dp).size(16.dp),
+                tint = MaterialTheme.colorScheme.primary,
+            )
+        }
+        Text(fmtTime(t.durationMs), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+// ---------------- Настройки ----------------
+
+@Composable
+fun SettingsTab() {
+    var quality by remember { mutableStateOf(Prefs.quality) }
+    var cacheMb by remember { mutableStateOf(Prefs.cacheSizeMb) }
+    var used by remember { mutableStateOf(Playback.cacheBytes()) }
+    var clearing by remember { mutableStateOf(false) }
+    val activeLimitMb = remember { Prefs.cacheSizeMb }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) {
+        while (true) {
+            used = Playback.cacheBytes()
+            delay(2000)
+        }
+    }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+        Text("Качество воспроизведения", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text(
+            "Если у трека нет нужного качества, берётся ближайшее ниже. Уже скачанные треки играют из кэша в том качестве, в каком сохранены.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Quality.entries.forEach { q ->
+            RadioRow(q.label, quality == q) { quality = q; Prefs.quality = q }
+        }
+
+        HorizontalDivider(Modifier.padding(vertical = 16.dp))
+
+        Text("Звук", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        var normalize by remember { mutableStateOf(Prefs.normalize) }
+        SwitchRow(
+            "Выравнивать громкость",
+            "Громкие треки звучат тише, тихие — чуть громче, по данным Яндекса (EBU R128)",
+            normalize,
+        ) { normalize = it; Playback.setNormalize(it) }
+        var crossfade by remember { mutableStateOf(Prefs.crossfadeSec) }
+        Text("Плавные переходы между треками", Modifier.padding(top = 12.dp), fontWeight = FontWeight.Medium)
+        Text(
+            "Конец трека затухает, следующий плавно нарастает, тишина в конце трека пропускается",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        listOf(0 to "Выключено", 3 to "3 секунды", 6 to "6 секунд", 10 to "10 секунд").forEach { (sec, label) ->
+            RadioRow(label, crossfade == sec) { crossfade = sec; Prefs.crossfadeSec = sec }
+        }
+
+        HorizontalDivider(Modifier.padding(vertical = 16.dp))
+
+        var lyrics by remember { mutableStateOf(Prefs.lyrics) }
+        SwitchRow(
+            "Текст песен",
+            "Кнопка «Текст» в плеере; где есть синхронный текст, строки подсвечиваются по ходу песни",
+            lyrics,
+        ) { lyrics = it; Prefs.lyrics = it }
+
+        HorizontalDivider(Modifier.padding(vertical = 16.dp))
+
+        val downloaded by Playback.downloadedIds.collectAsState()
+        val likesList by Playback.likes.collectAsState()
+        var dlOn by remember { mutableStateOf(Prefs.downloadLikes) }
+        var dlBytes by remember { mutableStateOf(Playback.downloadBytes()) }
+        LaunchedEffect(downloaded) { dlBytes = Playback.downloadBytes() }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Скачивать «Мне нравится»", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "Лайкнутый трек сразу сохраняется на телефон и играет без интернета. Остальная библиотека докачивается по Wi‑Fi. Снятый лайк — файл удаляется.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = dlOn, onCheckedChange = { dlOn = it; Playback.setDownloadLikes(it) })
+        }
+        Spacer(Modifier.height(8.dp))
+        Text("Скачано ${downloaded.size} из ${likesList.size} · ${fmtSize(dlBytes)}")
+        Spacer(Modifier.height(8.dp))
+        var clearingDl by remember { mutableStateOf(false) }
+        OutlinedButton(
+            enabled = !clearingDl && downloaded.isNotEmpty(),
+            onClick = {
+                clearingDl = true
+                scope.launch {
+                    dlOn = false
+                    Playback.setDownloadLikes(false)
+                    Playback.clearDownloads()
+                    dlBytes = Playback.downloadBytes()
+                    clearingDl = false
+                }
+            },
+        ) { Text("Удалить скачанные") }
+
+        HorizontalDivider(Modifier.padding(vertical = 16.dp))
+
+        Text("Кэш музыки", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text(
+            "Прослушанные треки сохраняются на телефоне и потом играют без интернета. Следующий трек скачивается заранее.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(12.dp))
+        Text("Занято ${fmtSize(used)} из ${fmtSize(activeLimitMb * MB)}")
+        Spacer(Modifier.height(6.dp))
+        LinearProgressIndicator(
+            progress = { (used.toFloat() / (activeLimitMb * MB)).coerceIn(0f, 1f) },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(12.dp))
+        Text("Максимальный размер", fontWeight = FontWeight.Medium)
+        listOf(512L, 1024L, 2048L, 5120L, 10240L).forEach { mb ->
+            RadioRow(fmtSize(mb * MB), cacheMb == mb) { cacheMb = mb; Prefs.cacheSizeMb = mb }
+        }
+        if (cacheMb != activeLimitMb) {
+            Text(
+                "Новый размер начнёт действовать после перезапуска приложения",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.secondary,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(
+            enabled = !clearing,
+            onClick = {
+                clearing = true
+                scope.launch {
+                    Playback.clearCache()
+                    used = Playback.cacheBytes()
+                    clearing = false
+                }
+            },
+        ) { Text(if (clearing) "Очищаю…" else "Очистить кэш") }
+
+        HorizontalDivider(Modifier.padding(vertical = 16.dp))
+        TextButton(onClick = Playback::logout) { Text("Выйти из аккаунта", color = LikeRed) }
+    }
+}
+
+@Composable
+fun SwitchRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(title, fontWeight = FontWeight.Medium)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+@Composable
+fun RadioRow(label: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(selected = selected, onClick = onClick)
+        Text(label)
+    }
+}
+
+// ---------------- Полноэкранный плеер ----------------
+
+@Composable
+fun FullPlayer(t: Track, sheet: PlayerSheet) {
+    BackHandler(enabled = sheet.isOpen) { sheet.close() }
+    val playing by Playback.isPlaying.collectAsState()
+    val buffering by Playback.isBuffering.collectAsState()
+    val shuffle by Playback.shuffle.collectAsState()
+    val source by Playback.source.collectAsState()
+    val sourceTitle by Playback.sourceTitle.collectAsState()
+    val sleepAt by Playback.sleepAt.collectAsState()
+    val sleepAfter by Playback.sleepAfterTrack.collectAsState()
+    val progress = rememberProgress()
+    var dragging by remember { mutableStateOf<Float?>(null) }
+    var showLyrics by rememberSaveable { mutableStateOf(false) }
+    var showSleep by remember { mutableStateOf(false) }
+    var pickArtist by remember { mutableStateOf<Track?>(null) }
+    val lyricsOn = Prefs.lyrics && t.hasLyrics
+    fun goArtist() = openArtistOf(t) { pickArtist = it }.also { if (t.artistList.size == 1) sheet.close() }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            // Свайп сверху вниз сворачивает плеер, плеер едет за пальцем.
+            .sheetDrag(sheet)
+            .offset { IntOffset(0, (sheet.pos.value * sheet.height).roundToInt()) }
+            .background(MaterialTheme.colorScheme.background)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
+    ) {
+        BlurredCover(t.coverUrl, listOf(0.35f, 0.55f, 0.85f))
+    Column(
+        Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(horizontal = 24.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = sheet::close) { Icon(Icons.Rounded.KeyboardArrowDown, "Свернуть") }
+            Text(
+                sourceTitle.ifEmpty { if (source == Playback.Source.WAVE) "Моя волна" else "Мне нравится" },
+                modifier = Modifier.weight(1f),
+                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            IconButton(onClick = { showSleep = true }) {
+                Icon(
+                    Icons.Rounded.Bedtime, "Таймер сна",
+                    tint = if (sleepAt != null || sleepAfter) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+                )
+            }
+        }
+        sleepStatus(sleepAt, sleepAfter)?.let {
+            Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+        }
+        if (showLyrics && lyricsOn) {
+            LyricsView(t, progress.pos, Modifier.fillMaxWidth().weight(3f).padding(vertical = 8.dp))
+        } else {
+            Spacer(Modifier.weight(1f))
+            Cover(t.coverUrl, Modifier.fillMaxWidth().aspectRatio(1f).swipeTracks(t.id), corner = 20.dp)
+            Spacer(Modifier.weight(1f))
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    t.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    t.artists, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.clickable { goArtist() },
+                )
+            }
+            if (lyricsOn) IconButton(onClick = { showLyrics = !showLyrics }) {
+                Icon(
+                    Icons.Rounded.Lyrics, "Текст песни",
+                    tint = if (showLyrics) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Slider(
+            value = dragging ?: progress.fraction,
+            onValueChange = { dragging = it },
+            onValueChangeFinished = {
+                dragging?.let(Playback::seekFraction)
+                dragging = null
+            },
+        )
+        Row(Modifier.fillMaxWidth()) {
+            val shownPos = dragging?.let { (it * progress.dur).toLong() } ?: progress.pos
+            Text(fmtTime(shownPos), style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.weight(1f))
+            Text(fmtTime(progress.dur), style = MaterialTheme.typography.bodySmall)
+        }
+        Spacer(Modifier.height(16.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DislikeButton(t)
+            IconButton(onClick = Playback::prev, modifier = Modifier.size(56.dp)) {
+                Icon(Icons.Rounded.SkipPrevious, "Назад", Modifier.size(36.dp))
+            }
+            FilledIconButton(onClick = Playback::togglePlay, modifier = Modifier.size(76.dp)) {
+                if (buffering && !playing) CircularProgressIndicator(Modifier.size(32.dp), color = MaterialTheme.colorScheme.onPrimary)
+                else Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Пауза", Modifier.size(44.dp))
+            }
+            IconButton(onClick = Playback::next, modifier = Modifier.size(56.dp)) {
+                Icon(Icons.Rounded.SkipNext, "Дальше", Modifier.size(36.dp))
+            }
+            LikeButton(t)
+        }
+        if (source != Playback.Source.WAVE) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                IconButton(onClick = Playback::toggleShuffle) {
+                    Icon(
+                        Icons.Rounded.Shuffle, "Перемешать",
+                        tint = if (shuffle) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(onClick = Playback::randomTrack) { Icon(Icons.Rounded.Casino, "Случайный трек") }
+            }
+        } else {
+            Spacer(Modifier.height(48.dp))
+        }
+        Spacer(Modifier.height(8.dp))
+    }
+    }
+    if (showSleep) SleepTimerSheet { showSleep = false }
+    ArtistPicker(pickArtist) { pickArtist = null; if (Nav.stack.isNotEmpty()) sheet.close() }
+}
