@@ -242,6 +242,17 @@ object Playback {
             if (state == Player.STATE_READY) errorsInRow = 0
         }
 
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            // Перемотка внутри того же трека — без нарастания громкости.
+            if (reason == Player.DISCONTINUITY_REASON_SEEK && oldPosition.mediaItemIndex == newPosition.mediaItemIndex) {
+                fadeInArmed = false
+            }
+        }
+
         override fun onRepeatModeChanged(mode: Int) {
             repeatMode.value = mode
         }
@@ -273,6 +284,8 @@ object Playback {
             }
 
             autoAdvance = false
+            // При повторе трека конец не затухал — значит, и нарастать не нужно.
+            fadeInArmed = reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
             if (now != null && now.id != prev?.id) addToHistory(now)
             applyNormalization(now)
             lastTrack = now
@@ -540,35 +553,51 @@ object Playback {
     private fun startVolumeLoop() {
         scope.launch {
             while (true) {
-                delay(100)
-                if (!player.isPlaying) continue
-                player.volume = normVolume * crossfadeGain() * sleepGain()
+                if (!player.isPlaying) { delay(200); continue }
+                val fade = crossfadeGain()
+                player.volume = normVolume * fade.gain * sleepGain()
+                // Во время затухания/нарастания обновляем часто, чтобы не было «ступенек».
+                delay(if (fade.active) 20 else 200)
             }
         }
     }
+
+    private class Fade(val gain: Float, val active: Boolean)
+    private val FULL = Fade(1f, false)
+
+    /** Нарастание в начале трека: только после смены трека, а не после перемотки внутри него. */
+    private var fadeInArmed = false
+
+    /**
+     * Громкость по шкале децибел: x = 0 → −40 дБ (почти тишина), x = 1 → 0 дБ.
+     * На слух такое затухание равномерное, без «провала» в конце.
+     */
+    private fun dbCurve(x: Float): Float =
+        if (x <= 0f) 0f else if (x >= 1f) 1f else 10.0.pow(2.0 * (x - 1)).toFloat()
 
     /**
      * Плавный переход: конец трека затухает, начало следующего нарастает. Тишину в конце
      * трека (по разметке Яндекса) пропускаем, чтобы между треками не было паузы.
      */
-    private fun crossfadeGain(): Float {
+    private fun crossfadeGain(): Fade {
         val cf = Prefs.crossfadeSec * 1000L
-        if (cf <= 0) return 1f
-        val t = current.value ?: return 1f
+        if (cf <= 0) return FULL
+        val t = current.value ?: return FULL
         val pos = player.currentPosition
         val dur = player.duration.takeIf { it > 0 } ?: t.durationMs
         val end = t.fadeOutEndMs?.coerceAtMost(dur) ?: dur
-        if (player.repeatMode != Player.REPEAT_MODE_ONE && player.hasNextMediaItem() && !player.pauseAtEndOfMediaItems &&
-            end < dur - 1000 && pos >= end
-        ) {
+        val goesOn = player.repeatMode != Player.REPEAT_MODE_ONE && player.hasNextMediaItem() && !player.pauseAtEndOfMediaItems
+        if (goesOn && end < dur - 1000 && pos >= end) {
             autoAdvance = true
             player.seekToNextMediaItem()
-            return 0f
+            return Fade(0f, true)
         }
-        val fadeIn = (pos / (cf / 2f)).coerceIn(0f, 1f)
-        val fadeOut = if (player.hasNextMediaItem() && player.repeatMode != Player.REPEAT_MODE_ONE)
-            ((end - pos) / cf.toFloat()).coerceIn(0f, 1f) else 1f
-        return minOf(fadeIn, fadeOut).let { it * it } // квадрат — затухание на слух ровнее
+        val inLen = cf / 2f
+        val fadeIn = if (fadeInArmed && pos < inLen) pos / inLen else 1f
+        if (fadeInArmed && pos >= inLen) fadeInArmed = false
+        val fadeOut = if (goesOn) ((end - pos) / cf.toFloat()).coerceIn(0f, 1f) else 1f
+        val x = minOf(fadeIn, fadeOut)
+        return if (x >= 1f) FULL else Fade(dbCurve(x), true)
     }
 
     /** Последние 30 секунд перед таймером сна музыка тихо затихает. */
