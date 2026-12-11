@@ -129,6 +129,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -171,6 +173,8 @@ fun Root() {
     val loggedIn by Playback.loggedIn.collectAsState()
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(Unit) { Playback.messages.collect { snackbar.showSnackbar(it) } }
+    LaunchedEffect(Unit) { Updater.autoCheck() }
+    UpdateDialog()
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         if (loggedIn) MainScreen(snackbar) else LoginScreen(snackbar)
     }
@@ -664,17 +668,24 @@ fun WaveNowPlaying(t: Track, playing: Boolean, onOpen: () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         var showSettings by remember { mutableStateOf(false) }
+        val station by Playback.station.collectAsState()
+        val title by Playback.sourceTitle.collectAsState()
+        val myWave = station == YandexApi.WAVE
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             Text(
-                "Моя волна",
+                if (myWave) "Моя волна" else title,
+                modifier = Modifier.padding(horizontal = 48.dp),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            IconButton(onClick = { showSettings = true }, modifier = Modifier.align(Alignment.CenterEnd)) {
+            if (myWave) IconButton(onClick = { showSettings = true }, modifier = Modifier.align(Alignment.CenterEnd)) {
                 Icon(Icons.Rounded.Tune, "Настроить волну")
             }
         }
+        if (!myWave) TextButton(onClick = Playback::startWave) { Text("Вернуться к «Моей волне»") }
         if (showSettings) WaveSettingsSheet { showSettings = false }
         Spacer(Modifier.weight(1f))
         AnimatedContent(
@@ -1022,6 +1033,19 @@ fun SettingsTab() {
         ) { Text(if (clearing) "Очищаю…" else "Очистить кэш") }
 
         HorizontalDivider(Modifier.padding(vertical = 16.dp))
+        Text("Обновления", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text(
+            "Версия ${Updater.currentVersion}. Новые версии берутся из релизов github.com/murikbmx/wave",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        var autoUpdate by remember { mutableStateOf(Prefs.autoUpdate) }
+        SwitchRow("Проверять при запуске", "Не чаще раза в 12 часов", autoUpdate) { autoUpdate = it; Prefs.autoUpdate = it }
+        OutlinedButton(onClick = { Updater.check(manual = true) }, modifier = Modifier.padding(top = 8.dp)) {
+            Text("Проверить обновления")
+        }
+
+        HorizontalDivider(Modifier.padding(vertical = 16.dp))
         TextButton(onClick = Playback::logout) { Text("Выйти из аккаунта", color = LikeRed) }
     }
 }
@@ -1150,6 +1174,7 @@ fun FullPlayer(t: Track, sheet: PlayerSheet) {
             SeekHoldButton(Icons.Rounded.SkipNext, "Дальше", forward = true, size = 56.dp, iconSize = 36.dp)
             LikeButton(t)
         }
+        val repeat by Playback.repeatMode.collectAsState()
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             if (source != Playback.Source.WAVE) IconButton(onClick = Playback::toggleShuffle) {
                 Icon(
@@ -1157,6 +1182,18 @@ fun FullPlayer(t: Track, sheet: PlayerSheet) {
                     tint = if (shuffle) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else Spacer(Modifier.width(48.dp))
+            IconButton(onClick = Playback::cycleRepeat) {
+                Icon(
+                    if (repeat == androidx.media3.common.Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                    when (repeat) {
+                        androidx.media3.common.Player.REPEAT_MODE_ONE -> "Повтор трека"
+                        androidx.media3.common.Player.REPEAT_MODE_ALL -> "Повтор всего"
+                        else -> "Повтор выключен"
+                    },
+                    tint = if (repeat != androidx.media3.common.Player.REPEAT_MODE_OFF) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             IconButton(onClick = { showQueue = true }) { Icon(Icons.AutoMirrored.Rounded.QueueMusic, "Очередь") }
             if (source != Playback.Source.WAVE) IconButton(onClick = Playback::randomTrack) {
                 Icon(Icons.Rounded.Casino, "Случайный трек")

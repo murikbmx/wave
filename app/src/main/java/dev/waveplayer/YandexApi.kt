@@ -95,8 +95,8 @@ class YandexApi(private val token: () -> String?) {
     data class WaveBatch(val batchId: String?, val tracks: List<Track>)
 
     /** Очередная порция «Моей волны». [queue] — ключ текущего трека, чтобы продолжить поток. */
-    fun waveTracks(queue: String?): WaveBatch {
-        var path = "/rotor/station/$WAVE/tracks?settings2=true"
+    fun waveTracks(queue: String?, station: String = WAVE): WaveBatch {
+        var path = "/rotor/station/$station/tracks?settings2=true"
         if (queue != null) path += "&queue=" + enc(queue)
         val r = get(path).getJSONObject("result")
         val seq = r.getJSONArray("sequence")
@@ -107,14 +107,14 @@ class YandexApi(private val token: () -> String?) {
     }
 
     /** Обратная связь для волны: radioStarted, trackStarted, trackFinished, skip. */
-    fun waveFeedback(type: String, batchId: String?, trackKey: String? = null, playedSec: Double? = null) {
+    fun waveFeedback(type: String, batchId: String?, trackKey: String? = null, playedSec: Double? = null, station: String = WAVE) {
         val body = JSONObject()
             .put("type", type)
             .put("timestamp", System.currentTimeMillis() / 1000.0)
         if (type == "radioStarted") body.put("from", "YandexMusicAndroid")
         trackKey?.let { body.put("trackId", it) }
         playedSec?.let { body.put("totalPlayedSeconds", it) }
-        var path = "/rotor/station/$WAVE/feedback"
+        var path = "/rotor/station/$station/feedback"
         if (batchId != null) path += "?batch-id=" + enc(batchId)
         postJson(path, body)
     }

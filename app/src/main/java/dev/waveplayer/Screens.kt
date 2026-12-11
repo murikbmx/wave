@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -448,6 +449,14 @@ fun ArtistScreen(s: Screen.ArtistS) {
                     }) {
                         Icon(Icons.Rounded.Shuffle, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Вперемешку")
                     }
+                }
+                OutlinedButton(
+                    onClick = { Playback.startArtistWave(page.artist) },
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                ) {
+                    Icon(androidx.compose.material.icons.Icons.Rounded.Waves, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Волна по артисту")
                 }
             }
             item { SectionTitle(if (allTracks == null) "Популярные треки" else "Все треки") }

@@ -60,6 +60,15 @@ object Prefs {
         get() = sp.getBoolean("coverColors", true)
         set(v) = sp.edit().putBoolean("coverColors", v).apply()
 
+    /** Проверять обновления на GitHub при запуске. */
+    var autoUpdate: Boolean
+        get() = sp.getBoolean("autoUpdate", true)
+        set(v) = sp.edit().putBoolean("autoUpdate", v).apply()
+
+    var lastUpdateCheck: Long
+        get() = sp.getLong("lastUpdateCheck", 0L)
+        set(v) = sp.edit().putLong("lastUpdateCheck", v).apply()
+
     /** Выравнивать громкость треков. */
     var normalize: Boolean
         get() = sp.getBoolean("normalize", true)

@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -129,6 +130,7 @@ fun TrackMenuSheet(onNavigate: () -> Unit) {
                 MenuItem(Icons.Rounded.PlaylistPlay, "Играть следующим") { Playback.playNext(t); close() }
                 MenuItem(Icons.AutoMirrored.Rounded.QueueMusic, "Добавить в очередь") { Playback.addToQueue(t); close() }
             }
+            MenuItem(Icons.Rounded.Waves, "Волна по треку") { Playback.startTrackWave(t); close() }
             val isLiked = t.id in liked
             MenuItem(
                 if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,

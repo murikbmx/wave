@@ -67,6 +67,9 @@ object Playback {
     /** Название того, что играет: «Мне нравится», название альбома, плейлиста… */
     val sourceTitle = MutableStateFlow("")
     val waveSettings = MutableStateFlow<YandexApi.WaveSettings?>(null)
+    /** Какая станция играет: «Моя волна» (user:onyourwave), волна по треку (track:…) или артисту (artist:…). */
+    val station = MutableStateFlow(YandexApi.WAVE)
+    val repeatMode = MutableStateFlow(Player.REPEAT_MODE_OFF)
     /** Таймер сна: момент остановки (elapsedRealtime) или null. */
     val sleepAt = MutableStateFlow<Long?>(null)
     /** Остановить после текущего трека. */
@@ -239,6 +242,10 @@ object Playback {
             if (state == Player.STATE_READY) errorsInRow = 0
         }
 
+        override fun onRepeatModeChanged(mode: Int) {
+            repeatMode.value = mode
+        }
+
         override fun onShuffleModeEnabledChanged(enabled: Boolean) {
             shuffle.value = enabled
         }
@@ -348,8 +355,15 @@ object Playback {
 
     // ---------- Моя волна ----------
 
-    fun startWave() {
-        if (source.value == Source.WAVE && player.mediaItemCount > 0) {
+    fun startWave() = startStation(YandexApi.WAVE, "Моя волна")
+
+    fun startTrackWave(t: Track) = startStation("track:${t.id}", "Волна по треку «${t.title}»")
+
+    fun startArtistWave(a: Artist) = startStation("artist:${a.id}", "Волна по артисту ${a.name}")
+
+    /** Запускает станцию; если она уже играет — пауза/продолжить. */
+    fun startStation(st: String, title: String) {
+        if (source.value == Source.WAVE && station.value == st && player.mediaItemCount > 0) {
             togglePlay()
             return
         }
@@ -362,8 +376,8 @@ object Playback {
         scope.launch {
             try {
                 val batch = withContext(Dispatchers.IO) {
-                    runCatching { api.waveFeedback("radioStarted", null) }
-                    api.waveTracks(null)
+                    runCatching { api.waveFeedback("radioStarted", null, station = st) }
+                    api.waveTracks(null, st)
                 }
                 val items = batch.tracks.filter { it.available }
                 if (items.isEmpty()) {
@@ -374,8 +388,10 @@ object Playback {
                 lastTrack = null
                 lastIndex = -1
                 source.value = Source.WAVE
-                sourceTitle.value = "Моя волна"
+                station.value = st
+                sourceTitle.value = title
                 player.shuffleModeEnabled = false
+                if (player.repeatMode == Player.REPEAT_MODE_ALL) setRepeat(Player.REPEAT_MODE_OFF)
                 player.setMediaItems(items.map(::toItem), 0, 0)
                 player.prepare()
                 player.play()
@@ -391,8 +407,9 @@ object Playback {
         if (moreJob?.isActive == true) return
         moreJob = scope.launch {
             try {
-                val batch = withContext(Dispatchers.IO) { api.waveTracks(queue) }
-                if (source.value != Source.WAVE) return@launch
+                val st = station.value
+                val batch = withContext(Dispatchers.IO) { api.waveTracks(queue, st) }
+                if (source.value != Source.WAVE || station.value != st) return@launch
                 waveBatchId = batch.batchId ?: waveBatchId
                 val existing = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }.toSet()
                 val fresh = batch.tracks.filter { it.available && it.id !in existing }
@@ -405,8 +422,9 @@ object Playback {
 
     private fun feedback(type: String, t: Track?, played: Double?) {
         val batch = waveBatchId
+        val st = station.value
         scope.launch(Dispatchers.IO) {
-            runCatching { api.waveFeedback(type, batch, t?.key, played) }
+            runCatching { api.waveFeedback(type, batch, t?.key, played, st) }
         }
     }
 
@@ -424,7 +442,7 @@ object Playback {
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { api.setWaveSettings(w) }
-                if (source.value == Source.WAVE && player.mediaItemCount > 0) {
+                if (source.value == Source.WAVE && station.value == YandexApi.WAVE && player.mediaItemCount > 0) {
                     val cur = player.currentMediaItemIndex
                     if (cur + 1 < player.mediaItemCount) player.removeMediaItems(cur + 1, player.mediaItemCount)
                     moreJob?.cancel()
@@ -540,13 +558,16 @@ object Playback {
         val pos = player.currentPosition
         val dur = player.duration.takeIf { it > 0 } ?: t.durationMs
         val end = t.fadeOutEndMs?.coerceAtMost(dur) ?: dur
-        if (player.hasNextMediaItem() && !player.pauseAtEndOfMediaItems && end < dur - 1000 && pos >= end) {
+        if (player.repeatMode != Player.REPEAT_MODE_ONE && player.hasNextMediaItem() && !player.pauseAtEndOfMediaItems &&
+            end < dur - 1000 && pos >= end
+        ) {
             autoAdvance = true
             player.seekToNextMediaItem()
             return 0f
         }
         val fadeIn = (pos / (cf / 2f)).coerceIn(0f, 1f)
-        val fadeOut = if (player.hasNextMediaItem()) ((end - pos) / cf.toFloat()).coerceIn(0f, 1f) else 1f
+        val fadeOut = if (player.hasNextMediaItem() && player.repeatMode != Player.REPEAT_MODE_ONE)
+            ((end - pos) / cf.toFloat()).coerceIn(0f, 1f) else 1f
         return minOf(fadeIn, fadeOut).let { it * it } // квадрат — затухание на слух ровнее
     }
 
@@ -910,6 +931,23 @@ object Playback {
         val i = (0 until n - 1).random().let { if (it >= cur) it + 1 else it }
         player.seekTo(i, 0)
         player.play()
+    }
+
+    /** Повтор: выкл → всё → трек → выкл. В волне «всё» не имеет смысла — только трек. */
+    fun cycleRepeat() {
+        val wave = source.value == Source.WAVE
+        setRepeat(
+            when (player.repeatMode) {
+                Player.REPEAT_MODE_OFF -> if (wave) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_ALL
+                Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                else -> Player.REPEAT_MODE_OFF
+            },
+        )
+    }
+
+    private fun setRepeat(mode: Int) {
+        player.repeatMode = mode
+        repeatMode.value = mode
     }
 
     fun toggleShuffle() {
