@@ -213,6 +213,20 @@ fun <T> TileRow(items: List<T>, content: @Composable (T) -> Unit) {
     LazyRow(contentPadding = PaddingValues(horizontal = 12.dp)) { items(items) { content(it) } }
 }
 
+/** Сетка плиток внутри LazyColumn: по [cols] в ряд. */
+fun <T> LazyListScope.tileGrid(items: List<T>, cols: Int, key: (T) -> Any, content: @Composable (T) -> Unit) {
+    val rows = items.chunked(cols.coerceAtLeast(1))
+    items(rows.size, key = { "grid:" + key(rows[it].first()) }) { r ->
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+            rows[r].forEach { Box(Modifier.weight(1f), contentAlignment = Alignment.TopCenter) { content(it) } }
+            repeat(cols - rows[r].size) { Spacer(Modifier.weight(1f)) }
+        }
+    }
+}
+
+/** Сколько плиток шириной ~150 dp помещается; 0 — экран узкий, лучше лента/список. */
+fun gridCols(width: androidx.compose.ui.unit.Dp): Int = if (width >= 600.dp) (width / 150.dp).toInt() else 0
+
 @Composable
 fun AlbumTile(a: Album) = Tile(a.coverUrl, a.title, listOfNotNull(a.year?.toString(), a.artists.ifEmpty { null }).joinToString(" · ")) {
     Nav.push(Screen.AlbumS(a.id, a.title))
@@ -345,6 +359,8 @@ fun LibraryTab() {
     val history by Playback.history.collectAsState()
     val downloaded by Playback.downloadedIds.collectAsState()
 
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+    val cols = gridCols(maxWidth)
     LazyColumn(Modifier.fillMaxSize()) {
         item {
             Text(
@@ -364,7 +380,8 @@ fun LibraryTab() {
         when {
             mine == null -> item { Box(Modifier.fillMaxWidth().height(120.dp)) { Loading(mineErr, retry) } }
             mine.isEmpty() -> item { Text("Плейлистов нет", Modifier.padding(16.dp)) }
-            else -> items(mine, key = { "${it.uid}:${it.kind}" }) { p ->
+            else -> if (cols > 0) tileGrid(mine, cols, { "${it.uid}:${it.kind}" }) { PlaylistTile(it) }
+            else items(mine, key = { "${it.uid}:${it.kind}" }) { p ->
                 Row(
                     Modifier.fillMaxWidth().clickable { Nav.push(Screen.PlaylistS(p)) }
                         .padding(horizontal = 16.dp, vertical = 6.dp),
@@ -382,6 +399,7 @@ fun LibraryTab() {
             }
         }
         item { Spacer(Modifier.height(16.dp)) }
+    }
     }
 }
 
@@ -410,6 +428,8 @@ fun ArtistScreen(s: Screen.ArtistS) {
     val (page, err, retry) = rememberLoad(s) { Playback.api.artist(s.id) }
     var allTracks by remember(s) { mutableStateOf<List<Track>?>(null) }
     val scope = rememberCoroutineScope()
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+    val cols = gridCols(maxWidth)
     Column(Modifier.fillMaxSize()) {
         TopBar(page?.artist?.name ?: s.name)
         if (page == null) { Loading(err, retry); return@Column }
@@ -472,7 +492,8 @@ fun ArtistScreen(s: Screen.ArtistS) {
             }
             if (page.albums.isNotEmpty()) {
                 item { SectionTitle("Альбомы") }
-                item { TileRow(page.albums) { AlbumTile(it) } }
+                if (cols > 0) tileGrid(page.albums, cols, { it.id }) { AlbumTile(it) }
+                else item { TileRow(page.albums) { AlbumTile(it) } }
             }
             if (page.similar.isNotEmpty()) {
                 item { SectionTitle("Похожие") }
@@ -480,6 +501,7 @@ fun ArtistScreen(s: Screen.ArtistS) {
             }
             item { Spacer(Modifier.height(16.dp)) }
         }
+    }
     }
 }
 

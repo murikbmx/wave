@@ -124,6 +124,13 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.draw.drawWithContent
 import coil3.compose.AsyncImage
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.rounded.MoreVert
@@ -333,51 +340,95 @@ fun MainScreen(snackbar: SnackbarHostState) {
     // Пока играет музыка, фон главного экрана — размытая обложка; на паузе плавно гаснет.
     val bgAlpha by animateFloatAsState(if (playing) 1f else 0f, tween(600), label = "bg")
 
-    Box(Modifier.fillMaxSize().onSizeChanged { sheet.height = it.height.toFloat().coerceAtLeast(1f) }) {
+    BoxWithConstraints(Modifier.fillMaxSize().onSizeChanged { sheet.height = it.height.toFloat().coerceAtLeast(1f) }) {
+        // Широкий экран (планшет, телефон боком): вкладки слева; очень широкий — две колонки.
+        val wide = maxWidth >= 600.dp
+        val twoPane = maxWidth >= 900.dp
         BlurredCover(current?.coverUrl, listOf(0.55f, 0.7f, 0.85f), bgAlpha)
-        Scaffold(
-            containerColor = Color.Transparent,
-            snackbarHost = { SnackbarHost(snackbar) },
-            topBar = { Box(Modifier.statusBarsPadding()) { OfflineBanner() } },
-            bottomBar = {
-                Column {
-                    current?.let {
-                        // Свайп вверх по мини-плееру вытягивает полноэкранный плеер.
-                        Box(Modifier.sheetDrag(sheet).graphicsLayer { alpha = sheet.pos.value }) {
-                            MiniPlayer(it) { sheet.open() }
-                        }
-                    }
-                    NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.75f)) {
-                        Tab.entries.forEach { t ->
-                            NavigationBarItem(
-                                selected = tab == t,
-                                onClick = { tab = t; Nav.clear() },
-                                icon = { Icon(t.icon, null) },
-                                label = { Text(t.label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall) },
-                            )
-                        }
+        Row(Modifier.fillMaxSize()) {
+            if (wide) {
+                NavigationRail(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.75f),
+                    modifier = Modifier.fillMaxHeight(),
+                ) {
+                    Spacer(Modifier.statusBarsPadding().height(12.dp))
+                    Tab.entries.forEach { t ->
+                        NavigationRailItem(
+                            selected = tab == t,
+                            onClick = { tab = t; Nav.clear() },
+                            icon = { Icon(t.icon, null) },
+                            label = { Text(t.label, maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+                        )
                     }
                 }
-            },
-        ) { pad ->
-            Box(Modifier.padding(pad).fillMaxSize()) {
-                val top = Nav.stack.lastOrNull()
-                BackHandler(enabled = top != null && !sheet.isOpen) { Nav.pop() }
-                if (top != null) {
-                    // Экраны артиста/альбома/плейлиста — поверх вкладки, на непрозрачном фоне.
-                    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) { ScreenHost(top) }
-                } else when (tab) {
-                    Tab.WAVE -> WaveTab { sheet.open() }
-                    Tab.LIKES -> LikesTab()
-                    Tab.SEARCH -> SearchTab()
-                    Tab.LIBRARY -> LibraryTab()
-                    Tab.SETTINGS -> SettingsTab()
+            }
+            Scaffold(
+                modifier = Modifier.weight(1f),
+                containerColor = Color.Transparent,
+                snackbarHost = { SnackbarHost(snackbar) },
+                topBar = { Box(Modifier.statusBarsPadding()) { OfflineBanner() } },
+                bottomBar = {
+                    Column(if (wide) Modifier.navigationBarsPadding() else Modifier) {
+                        current?.let {
+                            // Свайп вверх по мини-плееру вытягивает полноэкранный плеер.
+                            Box(Modifier.sheetDrag(sheet).graphicsLayer { alpha = sheet.pos.value }) {
+                                MiniPlayer(it) { sheet.open() }
+                            }
+                        }
+                        if (!wide) NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.75f)) {
+                            Tab.entries.forEach { t ->
+                                NavigationBarItem(
+                                    selected = tab == t,
+                                    onClick = { tab = t; Nav.clear() },
+                                    icon = { Icon(t.icon, null) },
+                                    label = { Text(t.label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall) },
+                                )
+                            }
+                        }
+                    }
+                },
+            ) { pad ->
+                Box(Modifier.padding(pad).fillMaxSize()) {
+                    val top = Nav.stack.lastOrNull()
+                    BackHandler(enabled = top != null && !sheet.isOpen) { Nav.pop() }
+                    val tabContent: @Composable () -> Unit = {
+                        when (tab) {
+                            Tab.WAVE -> WaveTab { sheet.open() }
+                            Tab.LIKES -> Readable { LikesTab() }
+                            Tab.SEARCH -> Readable { SearchTab() }
+                            Tab.LIBRARY -> Readable { LibraryTab() }
+                            Tab.SETTINGS -> Readable { SettingsTab() }
+                        }
+                    }
+                    when {
+                        top != null && twoPane -> Row(Modifier.fillMaxSize()) {
+                            // Слева — вкладка, справа — открытый артист/альбом/плейлист.
+                            Box(Modifier.weight(1f).fillMaxHeight()) { tabContent() }
+                            VerticalDivider()
+                            Box(Modifier.weight(1.2f).fillMaxHeight().background(MaterialTheme.colorScheme.background.copy(alpha = 0.92f))) {
+                                ScreenHost(top)
+                            }
+                        }
+                        // Экраны артиста/альбома/плейлиста — поверх вкладки, на непрозрачном фоне.
+                        top != null -> Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+                            Readable { ScreenHost(top) }
+                        }
+                        else -> tabContent()
+                    }
                 }
             }
         }
         val c = current
         if (c != null && sheet.visible) FullPlayer(c, sheet)
         TrackMenuSheet(onNavigate = { sheet.close() })
+    }
+}
+
+/** Списки и настройки не растягиваются на всю ширину планшета — по центру, не шире 760 dp. */
+@Composable
+fun Readable(content: @Composable () -> Unit) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Box(Modifier.widthIn(max = 760.dp).fillMaxSize()) { content() }
     }
 }
 
@@ -663,14 +714,13 @@ fun WaveSettingsButton() {
 @Composable
 fun WaveNowPlaying(t: Track, playing: Boolean, onOpen: () -> Unit) {
     val glass = Color.White.copy(alpha = 0.12f)
-    Column(
-        Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        var showSettings by remember { mutableStateOf(false) }
-        val station by Playback.station.collectAsState()
-        val title by Playback.sourceTitle.collectAsState()
-        val myWave = station == YandexApi.WAVE
+    var showSettings by remember { mutableStateOf(false) }
+    val station by Playback.station.collectAsState()
+    val title by Playback.sourceTitle.collectAsState()
+    val myWave = station == YandexApi.WAVE
+    if (showSettings) WaveSettingsSheet { showSettings = false }
+
+    val header: @Composable () -> Unit = {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             Text(
                 if (myWave) "Моя волна" else title,
@@ -686,89 +736,58 @@ fun WaveNowPlaying(t: Track, playing: Boolean, onOpen: () -> Unit) {
             }
         }
         if (!myWave) TextButton(onClick = Playback::startWave) { Text("Вернуться к «Моей волне»") }
-        if (showSettings) WaveSettingsSheet { showSettings = false }
-        Spacer(Modifier.weight(1f))
-        AnimatedContent(
-            targetState = t,
-            transitionSpec = { fadeIn(tween(300)) togetherWith fadeOut(tween(300)) },
-            contentKey = { it.id },
-            label = "wave-track",
-        ) { tr ->
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    tr.artists.ifEmpty { tr.title },
-                    style = MaterialTheme.typography.displaySmall,
-                    fontWeight = FontWeight.Black,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(12.dp))
-                val cutout = tr.artistCutoutUrl
-                if (cutout != null) {
-                    // Портрет исполнителя, снизу растворяется в фоне; поверх — маленькая обложка.
-                    Box(
-                        Modifier.fillMaxWidth().aspectRatio(1f).swipeTracks(tr.id).clickable(onClick = onOpen),
-                        contentAlignment = Alignment.BottomCenter,
-                    ) {
-                        AsyncImage(
-                            model = cutout,
-                            contentDescription = tr.artists,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                                .drawWithContent {
-                                    drawContent()
-                                    drawRect(
-                                        Brush.verticalGradient(0.6f to Color.Black, 1f to Color.Transparent),
-                                        blendMode = BlendMode.DstIn,
-                                    )
-                                },
-                        )
-                        Cover(tr.coverUrl, Modifier.fillMaxWidth(0.32f).aspectRatio(1f), corner = 14.dp)
-                    }
-                } else if (tr.artistList.firstOrNull()?.coverUrl != null) {
-                    // Портрета без фона нет — берём обычное фото артиста, края растворяются в фоне.
-                    val photo = tr.artistList.first().coverUrl!!.replace("400x400", "800x800")
-                    Box(
-                        Modifier.fillMaxWidth().aspectRatio(1f).swipeTracks(tr.id).clickable(onClick = onOpen),
-                        contentAlignment = Alignment.BottomCenter,
-                    ) {
-                        AsyncImage(
-                            model = photo,
-                            contentDescription = tr.artists,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxSize(0.92f)
-                                .align(Alignment.TopCenter)
-                                .clip(RoundedCornerShape(28.dp))
-                                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                                .drawWithContent {
-                                    drawContent()
-                                    drawRect(
-                                        Brush.verticalGradient(0.55f to Color.Black, 1f to Color.Transparent),
-                                        blendMode = BlendMode.DstIn,
-                                    )
-                                },
-                        )
-                        Cover(tr.coverUrl, Modifier.fillMaxWidth(0.32f).aspectRatio(1f), corner = 14.dp)
-                    }
-                } else {
-                    Spacer(Modifier.height(8.dp))
-                    Cover(
-                        tr.coverUrl,
-                        Modifier
-                            .fillMaxWidth(0.85f)
-                            .aspectRatio(1f)
-                            .swipeTracks(tr.id)
-                            .clickable(onClick = onOpen),
-                        corner = 24.dp,
+    }
+
+    val artistName: @Composable (Track) -> Unit = { tr ->
+        Text(
+            tr.artists.ifEmpty { tr.title },
+            style = MaterialTheme.typography.displaySmall,
+            fontWeight = FontWeight.Black,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+
+    /** Портрет артиста (или обложка) — квадрат, вписанный в отведённое место. */
+    val art: @Composable (Track, Modifier) -> Unit = { tr, m ->
+        Box(m, contentAlignment = Alignment.Center) {
+            val cutout = tr.artistCutoutUrl
+            val photo = tr.artistList.firstOrNull()?.coverUrl?.replace("400x400", "800x800")
+            if (cutout != null || photo != null) {
+                Box(
+                    Modifier.aspectRatio(1f).swipeTracks(tr.id).clickable(onClick = onOpen),
+                    contentAlignment = Alignment.BottomCenter,
+                ) {
+                    AsyncImage(
+                        model = cutout ?: photo,
+                        contentDescription = tr.artists,
+                        // Портрет без фона вписываем целиком; обычное фото — обрезаем и скругляем.
+                        contentScale = if (cutout != null) ContentScale.Fit else ContentScale.Crop,
+                        modifier = (if (cutout != null) Modifier.fillMaxSize()
+                        else Modifier.fillMaxSize(0.92f).align(Alignment.TopCenter).clip(RoundedCornerShape(28.dp)))
+                            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                            .drawWithContent {
+                                drawContent()
+                                drawRect(
+                                    Brush.verticalGradient(
+                                        (if (cutout != null) 0.6f else 0.55f) to Color.Black,
+                                        1f to Color.Transparent,
+                                    ),
+                                    blendMode = BlendMode.DstIn,
+                                )
+                            },
                     )
+                }
+            } else {
+                Box(Modifier.fillMaxSize(0.88f), contentAlignment = Alignment.Center) {
+                    Cover(tr.coverUrl, Modifier.aspectRatio(1f).swipeTracks(tr.id).clickable(onClick = onOpen), corner = 24.dp)
                 }
             }
         }
-        Spacer(Modifier.height(24.dp))
+    }
+
+    val buttons: @Composable () -> Unit = {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Surface(shape = CircleShape, color = glass, modifier = Modifier.size(60.dp)) {
                 Box(contentAlignment = Alignment.Center) { DislikeButton(t) }
@@ -793,7 +812,57 @@ fun WaveNowPlaying(t: Track, playing: Boolean, onOpen: () -> Unit) {
                 Box(contentAlignment = Alignment.Center) { LikeButton(t) }
             }
         }
-        Spacer(Modifier.weight(1f))
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 16.dp)) {
+        if (maxWidth > maxHeight) {
+            // Боком: портрет слева, имя артиста и кнопки справа.
+            Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                AnimatedContent(
+                    targetState = t,
+                    transitionSpec = { fadeIn(tween(300)) togetherWith fadeOut(tween(300)) },
+                    contentKey = { it.id },
+                    label = "wave-art",
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                ) { tr -> art(tr, Modifier.fillMaxSize()) }
+                Spacer(Modifier.width(24.dp))
+                Column(
+                    Modifier.weight(1f).widthIn(max = 560.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    header()
+                    Spacer(Modifier.height(16.dp))
+                    AnimatedContent(
+                        targetState = t,
+                        transitionSpec = { fadeIn(tween(300)) togetherWith fadeOut(tween(300)) },
+                        contentKey = { it.id },
+                        label = "wave-name",
+                    ) { tr -> artistName(tr) }
+                    Spacer(Modifier.height(24.dp))
+                    buttons()
+                }
+            }
+        } else {
+            Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                header()
+                AnimatedContent(
+                    targetState = t,
+                    transitionSpec = { fadeIn(tween(300)) togetherWith fadeOut(tween(300)) },
+                    contentKey = { it.id },
+                    label = "wave-track",
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                ) { tr ->
+                    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        artistName(tr)
+                        Spacer(Modifier.height(12.dp))
+                        art(tr, Modifier.fillMaxWidth().weight(1f, fill = false).widthIn(max = 640.dp))
+                    }
+                }
+                Spacer(Modifier.height(24.dp))
+                Box(Modifier.widthIn(max = 640.dp)) { buttons() }
+                Spacer(Modifier.height(8.dp))
+            }
+        }
     }
 }
 
@@ -1102,105 +1171,135 @@ fun FullPlayer(t: Track, sheet: PlayerSheet) {
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
     ) {
         BlurredCover(t.coverUrl, listOf(0.35f, 0.55f, 0.85f))
-    Column(
-        Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(horizontal = 24.dp, vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = sheet::close) { Icon(Icons.Rounded.KeyboardArrowDown, "Свернуть") }
-            Text(
-                sourceTitle.ifEmpty { if (source == Playback.Source.WAVE) "Моя волна" else "Мне нравится" },
-                modifier = Modifier.weight(1f),
-                textAlign = TextAlign.Center,
-                style = MaterialTheme.typography.labelLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            IconButton(onClick = { showSleep = true }) {
-                Icon(
-                    Icons.Rounded.Bedtime, "Таймер сна",
-                    tint = if (sleepAt != null || sleepAfter) MaterialTheme.colorScheme.primary else LocalContentColor.current,
-                )
-            }
-            IconButton(onClick = { TrackMenu.open(t) }) { Icon(Icons.Rounded.MoreVert, "Меню трека") }
-        }
-        sleepStatus(sleepAt, sleepAfter)?.let {
-            Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-        }
-        if (showLyrics && lyricsOn) {
-            LyricsView(t, progress.pos, Modifier.fillMaxWidth().weight(3f).padding(vertical = 8.dp))
-        } else {
-            Spacer(Modifier.weight(1f))
-            Cover(t.coverUrl, Modifier.fillMaxWidth().aspectRatio(1f).swipeTracks(t.id), corner = 20.dp)
-            Spacer(Modifier.weight(1f))
-        }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    t.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    t.artists, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.clickable { goArtist() },
-                )
-            }
-            if (lyricsOn) IconButton(onClick = { showLyrics = !showLyrics }) {
-                Icon(
-                    Icons.Rounded.Lyrics, "Текст песни",
-                    tint = if (showLyrics) MaterialTheme.colorScheme.primary else LocalContentColor.current,
-                )
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        SeekBar(progress)
-        Spacer(Modifier.height(16.dp))
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            DislikeButton(t)
-            SeekHoldButton(Icons.Rounded.SkipPrevious, "Назад", forward = false, size = 56.dp, iconSize = 36.dp)
-            FilledIconButton(onClick = Playback::togglePlay, modifier = Modifier.size(76.dp)) {
-                if (buffering && !playing) CircularProgressIndicator(Modifier.size(32.dp), color = MaterialTheme.colorScheme.onPrimary)
-                else Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Пауза", Modifier.size(44.dp))
-            }
-            SeekHoldButton(Icons.Rounded.SkipNext, "Дальше", forward = true, size = 56.dp, iconSize = 36.dp)
-            LikeButton(t)
-        }
         val repeat by Playback.repeatMode.collectAsState()
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            if (source != Playback.Source.WAVE) IconButton(onClick = Playback::toggleShuffle) {
-                Icon(
-                    Icons.Rounded.Shuffle, "Перемешать",
-                    tint = if (shuffle) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+
+        val header: @Composable () -> Unit = {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = sheet::close) { Icon(Icons.Rounded.KeyboardArrowDown, "Свернуть") }
+                Text(
+                    sourceTitle.ifEmpty { if (source == Playback.Source.WAVE) "Моя волна" else "Мне нравится" },
+                    modifier = Modifier.weight(1f),
+                    textAlign = TextAlign.Center,
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-            } else Spacer(Modifier.width(48.dp))
-            IconButton(onClick = Playback::cycleRepeat) {
-                Icon(
-                    if (repeat == androidx.media3.common.Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                    when (repeat) {
-                        androidx.media3.common.Player.REPEAT_MODE_ONE -> "Повтор трека"
-                        androidx.media3.common.Player.REPEAT_MODE_ALL -> "Повтор всего"
-                        else -> "Повтор выключен"
-                    },
-                    tint = if (repeat != androidx.media3.common.Player.REPEAT_MODE_OFF) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                IconButton(onClick = { showSleep = true }) {
+                    Icon(
+                        Icons.Rounded.Bedtime, "Таймер сна",
+                        tint = if (sleepAt != null || sleepAfter) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+                    )
+                }
+                IconButton(onClick = { TrackMenu.open(t) }) { Icon(Icons.Rounded.MoreVert, "Меню трека") }
             }
-            IconButton(onClick = { showQueue = true }) { Icon(Icons.AutoMirrored.Rounded.QueueMusic, "Очередь") }
-            if (source != Playback.Source.WAVE) IconButton(onClick = Playback::randomTrack) {
-                Icon(Icons.Rounded.Casino, "Случайный трек")
-            } else Spacer(Modifier.width(48.dp))
+            sleepStatus(sleepAt, sleepAfter)?.let {
+                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            }
         }
-        Spacer(Modifier.height(8.dp))
-    }
+
+        /** Обложка (или текст песни): квадрат, вписанный в доступное место. */
+        val art: @Composable (Modifier) -> Unit = { m ->
+            Box(m, contentAlignment = Alignment.Center) {
+                if (showLyrics && lyricsOn) {
+                    LyricsView(t, progress.pos, Modifier.fillMaxSize().padding(vertical = 8.dp))
+                } else {
+                    Cover(t.coverUrl, Modifier.aspectRatio(1f).swipeTracks(t.id), corner = 20.dp)
+                }
+            }
+        }
+
+        val controls: @Composable () -> Unit = {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        t.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        t.artists, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.clickable { goArtist() },
+                    )
+                }
+                if (lyricsOn) IconButton(onClick = { showLyrics = !showLyrics }) {
+                    Icon(
+                        Icons.Rounded.Lyrics, "Текст песни",
+                        tint = if (showLyrics) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            SeekBar(progress)
+            Spacer(Modifier.height(16.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                DislikeButton(t)
+                SeekHoldButton(Icons.Rounded.SkipPrevious, "Назад", forward = false, size = 56.dp, iconSize = 36.dp)
+                FilledIconButton(onClick = Playback::togglePlay, modifier = Modifier.size(76.dp)) {
+                    if (buffering && !playing) CircularProgressIndicator(Modifier.size(32.dp), color = MaterialTheme.colorScheme.onPrimary)
+                    else Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Пауза", Modifier.size(44.dp))
+                }
+                SeekHoldButton(Icons.Rounded.SkipNext, "Дальше", forward = true, size = 56.dp, iconSize = 36.dp)
+                LikeButton(t)
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                if (source != Playback.Source.WAVE) IconButton(onClick = Playback::toggleShuffle) {
+                    Icon(
+                        Icons.Rounded.Shuffle, "Перемешать",
+                        tint = if (shuffle) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else Spacer(Modifier.width(48.dp))
+                IconButton(onClick = Playback::cycleRepeat) {
+                    Icon(
+                        if (repeat == androidx.media3.common.Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                        when (repeat) {
+                            androidx.media3.common.Player.REPEAT_MODE_ONE -> "Повтор трека"
+                            androidx.media3.common.Player.REPEAT_MODE_ALL -> "Повтор всего"
+                            else -> "Повтор выключен"
+                        },
+                        tint = if (repeat != androidx.media3.common.Player.REPEAT_MODE_OFF) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(onClick = { showQueue = true }) { Icon(Icons.AutoMirrored.Rounded.QueueMusic, "Очередь") }
+                if (source != Playback.Source.WAVE) IconButton(onClick = Playback::randomTrack) {
+                    Icon(Icons.Rounded.Casino, "Случайный трек")
+                } else Spacer(Modifier.width(48.dp))
+            }
+        }
+
+        androidx.compose.foundation.layout.BoxWithConstraints(
+            Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 8.dp),
+        ) {
+            if (maxWidth > maxHeight) {
+                // Альбомная ориентация: обложка/текст слева, всё управление справа.
+                Column(Modifier.fillMaxSize()) {
+                    header()
+                    Row(Modifier.fillMaxWidth().weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                        art(Modifier.weight(1f).fillMaxHeight().padding(vertical = 8.dp))
+                        Spacer(Modifier.width(32.dp))
+                        Column(
+                            Modifier.weight(1f).widthIn(max = 560.dp).verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.Center,
+                        ) { controls() }
+                    }
+                }
+            } else {
+                Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    header()
+                    art(Modifier.fillMaxWidth().weight(1f).padding(vertical = 12.dp))
+                    Column(Modifier.widthIn(max = 640.dp)) { controls() }
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
+        }
     }
     if (showSleep) SleepTimerSheet { showSleep = false }
     if (showQueue) QueueSheet { showQueue = false }
