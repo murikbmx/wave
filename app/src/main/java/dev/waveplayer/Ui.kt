@@ -124,6 +124,12 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.draw.drawWithContent
 import coil3.compose.AsyncImage
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Tune
@@ -456,6 +462,75 @@ fun fmtTime(ms: Long): String {
 fun fmtSize(bytes: Long): String =
     if (bytes >= 1024 * MB) "%.1f ГБ".format(bytes / (1024.0 * MB)) else "${bytes / MB} МБ"
 
+/** Ползунок перемотки со временем. Пока тянешь — время показывает, куда перемотается. */
+@Composable
+fun SeekBar(progress: Progress) {
+    var dragging by remember { mutableStateOf<Float?>(null) }
+    Column(Modifier.fillMaxWidth()) {
+        Slider(
+            value = dragging ?: progress.fraction,
+            onValueChange = { dragging = it },
+            onValueChangeFinished = {
+                dragging?.let(Playback::seekFraction)
+                dragging = null
+            },
+        )
+        Row(Modifier.fillMaxWidth()) {
+            val shownPos = dragging?.let { (it * progress.dur).toLong() } ?: progress.pos
+            Text(fmtTime(shownPos), style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.weight(1f))
+            Text(fmtTime(progress.dur), style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+/**
+ * Кнопка «назад»/«вперёд»: короткое нажатие переключает трек, удержание — перематывает.
+ * Чем дольше держишь, тем быстрее: 5 с за шаг, через 2 секунды — 15 с.
+ */
+@Composable
+fun SeekHoldButton(icon: ImageVector, desc: String, forward: Boolean, size: Dp = 48.dp, iconSize: Dp = 24.dp) {
+    var holding by remember { mutableStateOf(false) }
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    Box(
+        Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(if (holding) Color.White.copy(alpha = 0.15f) else Color.Transparent)
+            .pointerInput(forward) {
+                awaitEachGesture {
+                    awaitFirstDown()
+                    // true — отпустили (нажатие), false — жест отменён (палец ушёл в свайп), null — держат.
+                    val quick = withTimeoutOrNull(400) { waitForUpOrCancellation() != null }
+                    if (quick == true) {
+                        if (forward) Playback.next() else Playback.prev()
+                        return@awaitEachGesture
+                    }
+                    if (quick == false) return@awaitEachGesture
+                    holding = true
+                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                    val started = android.os.SystemClock.elapsedRealtime()
+                    try {
+                        while (true) {
+                            val held = android.os.SystemClock.elapsedRealtime() - started
+                            val step = if (held > 2000) 15_000L else 5_000L
+                            Playback.seekBy(if (forward) step else -step)
+                            // Ждём 250 мс или отпускания пальца.
+                            val ended = withTimeoutOrNull(250) { waitForUpOrCancellation(); true }
+                            if (ended == true) break
+                        }
+                    } finally {
+                        holding = false
+                    }
+                }
+            }
+            .semantics { contentDescription = desc; role = androidx.compose.ui.semantics.Role.Button },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, null, Modifier.size(iconSize))
+    }
+}
+
 /** Свайп влево — следующий трек, вправо — предыдущий. Содержимое тянется за пальцем. */
 @Composable
 fun Modifier.swipeTracks(key: Any): Modifier {
@@ -506,11 +581,11 @@ fun MiniPlayer(t: Track, onClick: () -> Unit) {
                 }
                 // Тот же порядок, что в полноэкранном плеере.
                 DislikeButton(t)
-                IconButton(onClick = Playback::prev) { Icon(Icons.Rounded.SkipPrevious, "Назад") }
+                SeekHoldButton(Icons.Rounded.SkipPrevious, "Назад", forward = false)
                 IconButton(onClick = Playback::togglePlay) {
                     Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Пауза")
                 }
-                IconButton(onClick = Playback::next) { Icon(Icons.Rounded.SkipNext, "Дальше") }
+                SeekHoldButton(Icons.Rounded.SkipNext, "Дальше", forward = true)
                 LikeButton(t)
             }
         }
@@ -922,7 +997,6 @@ fun FullPlayer(t: Track, sheet: PlayerSheet) {
     val sleepAt by Playback.sleepAt.collectAsState()
     val sleepAfter by Playback.sleepAfterTrack.collectAsState()
     val progress = rememberProgress()
-    var dragging by remember { mutableStateOf<Float?>(null) }
     var showLyrics by rememberSaveable { mutableStateOf(false) }
     var showSleep by remember { mutableStateOf(false) }
     var pickArtist by remember { mutableStateOf<Track?>(null) }
@@ -994,20 +1068,7 @@ fun FullPlayer(t: Track, sheet: PlayerSheet) {
             }
         }
         Spacer(Modifier.height(8.dp))
-        Slider(
-            value = dragging ?: progress.fraction,
-            onValueChange = { dragging = it },
-            onValueChangeFinished = {
-                dragging?.let(Playback::seekFraction)
-                dragging = null
-            },
-        )
-        Row(Modifier.fillMaxWidth()) {
-            val shownPos = dragging?.let { (it * progress.dur).toLong() } ?: progress.pos
-            Text(fmtTime(shownPos), style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.weight(1f))
-            Text(fmtTime(progress.dur), style = MaterialTheme.typography.bodySmall)
-        }
+        SeekBar(progress)
         Spacer(Modifier.height(16.dp))
         Row(
             Modifier.fillMaxWidth(),
@@ -1015,16 +1076,12 @@ fun FullPlayer(t: Track, sheet: PlayerSheet) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             DislikeButton(t)
-            IconButton(onClick = Playback::prev, modifier = Modifier.size(56.dp)) {
-                Icon(Icons.Rounded.SkipPrevious, "Назад", Modifier.size(36.dp))
-            }
+            SeekHoldButton(Icons.Rounded.SkipPrevious, "Назад", forward = false, size = 56.dp, iconSize = 36.dp)
             FilledIconButton(onClick = Playback::togglePlay, modifier = Modifier.size(76.dp)) {
                 if (buffering && !playing) CircularProgressIndicator(Modifier.size(32.dp), color = MaterialTheme.colorScheme.onPrimary)
                 else Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Пауза", Modifier.size(44.dp))
             }
-            IconButton(onClick = Playback::next, modifier = Modifier.size(56.dp)) {
-                Icon(Icons.Rounded.SkipNext, "Дальше", Modifier.size(36.dp))
-            }
+            SeekHoldButton(Icons.Rounded.SkipNext, "Дальше", forward = true, size = 56.dp, iconSize = 36.dp)
             LikeButton(t)
         }
         if (source != Playback.Source.WAVE) {

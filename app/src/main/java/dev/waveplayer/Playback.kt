@@ -674,6 +674,13 @@ object Playback {
         else player.seekToPreviousMediaItem()
     }
 
+    /** Перемотка на [deltaMs] от текущего места (у конца не проскакиваем в следующий трек). */
+    fun seekBy(deltaMs: Long) {
+        val d = player.duration
+        val target = player.currentPosition + deltaMs
+        player.seekTo(if (d > 0) target.coerceIn(0, d - 1000) else target.coerceAtLeast(0))
+    }
+
     fun seekFraction(f: Float) {
         val d = player.duration
         if (d > 0) player.seekTo((d * f).toLong())
