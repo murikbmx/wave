@@ -55,6 +55,11 @@ object Prefs {
         get() = sp.getInt("crossfade", 0)
         set(v) = sp.edit().putInt("crossfade", v).apply()
 
+    /** Акцентный цвет интерфейса берётся из обложки текущего трека. */
+    var coverColors: Boolean
+        get() = sp.getBoolean("coverColors", true)
+        set(v) = sp.edit().putBoolean("coverColors", v).apply()
+
     /** Выравнивать громкость треков. */
     var normalize: Boolean
         get() = sp.getBoolean("normalize", true)

@@ -209,6 +209,17 @@ class YandexApi(private val token: () -> String?) {
         return ids.chunked(200).flatMap(::tracks)
     }
 
+    /** Добавляет трек в начало своего плейлиста. Ревизию берём свежую, чтобы не было конфликта. */
+    fun addToPlaylist(uid: Long, kind: Long, t: Track) {
+        val rev = get("/users/$uid/playlists/$kind").getJSONObject("result").optInt("revision")
+        val trackJson = JSONObject().put("id", t.id)
+        t.albumId?.let { trackJson.put("albumId", it) }
+        val diff = org.json.JSONArray().put(
+            JSONObject().put("op", "insert").put("at", 0).put("tracks", org.json.JSONArray().put(trackJson)),
+        )
+        postForm("/users/$uid/playlists/$kind/change-relative", mapOf("diff" to diff.toString(), "revision" to rev.toString()))
+    }
+
     // ---------- Текст песни ----------
 
     /** Синхронный текст (LRC), если есть, иначе обычный. null — текста нет. */
@@ -325,7 +336,7 @@ class YandexApi(private val token: () -> String?) {
             val coverRaw = cover?.str("uri")?.ifEmpty { null }
                 ?: cover?.optJSONArray("itemsUri")?.optString(0)?.ifEmpty { null }
                 ?: o.str("ogImage")
-            return PlaylistRef(uid, kind, o.str("title"), img(coverRaw), o.optInt("trackCount"))
+            return PlaylistRef(uid, kind, o.str("title"), img(coverRaw), o.optInt("trackCount"), revision = o.optInt("revision"))
         }
 
         private val LRC_TIME = Regex("""\[(\d+):(\d+)(?:[.:](\d+))?]""")

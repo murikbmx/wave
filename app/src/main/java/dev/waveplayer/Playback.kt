@@ -35,6 +35,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import android.media.audiofx.LoudnessEnhancer
+import android.media.audiofx.AudioEffect
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.pow
@@ -67,6 +72,12 @@ object Playback {
     /** Остановить после текущего трека. */
     val sleepAfterTrack = MutableStateFlow(false)
     val history = MutableStateFlow<List<Track>>(emptyList())
+    /** Есть ли интернет. Без него играет только скачанное и сохранённое в кэше. */
+    val online = MutableStateFlow(true)
+    /** Меняется при любом изменении очереди — экран очереди перечитывает её. */
+    val queueVersion = MutableStateFlow(0)
+    /** Вручную скачанные треки (альбомы, плейлисты, отдельные треки) с их данными. */
+    val pinned = MutableStateFlow<Map<String, Track>>(emptyMap())
     val current = MutableStateFlow<Track?>(null)
     val isPlaying = MutableStateFlow(false)
     val isBuffering = MutableStateFlow(false)
@@ -95,6 +106,8 @@ object Playback {
     /** Не скачались в этом запуске (нет прав, ошибка) — не пытаемся снова до перезапуска. */
     private val failedDownloads = HashSet<String>()
     private lateinit var historyFile: File
+    private lateinit var pinnedFile: File
+    private lateinit var appContext: Context
     private var enhancer: LoudnessEnhancer? = null
     private var enhancerSession = C.AUDIO_SESSION_ID_UNSET
     /** Переход к следующему треку сделали мы сами (обрезали тишину в конце) — для волны это «дослушал». */
@@ -102,6 +115,7 @@ object Playback {
     private var sleepJob: Job? = null
 
     fun init(ctx: Context) {
+        appContext = ctx.applicationContext
         api = YandexApi { Prefs.token }
         val db = StandaloneDatabaseProvider(ctx)
         cache = SimpleCache(
@@ -166,7 +180,10 @@ object Playback {
         attachEnhancer(player.audioSessionId)
 
         historyFile = File(ctx.filesDir, "history.json")
-        history.value = runCatching { loadHistory() }.getOrDefault(emptyList())
+        history.value = runCatching { loadTracks(historyFile) }.getOrDefault(emptyList())
+        pinnedFile = File(ctx.filesDir, "pinned.json")
+        pinned.value = runCatching { loadTracks(pinnedFile) }.getOrDefault(emptyList()).associateBy { it.id }
+        watchNetwork(ctx)
         startVolumeLoop()
 
         loggedIn.value = Prefs.token != null
@@ -207,6 +224,10 @@ object Playback {
         }
 
         override fun onAudioSessionIdChanged(audioSessionId: Int) = attachEnhancer(audioSessionId)
+
+        override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+            queueVersion.value++
+        }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             // Сработала остановка «после этого трека».
@@ -333,6 +354,10 @@ object Playback {
             return
         }
         if (waveLoading.value) return
+        if (!online.value) {
+            messages.tryEmit("Волне нужен интернет. Без сети можно слушать скачанное")
+            return
+        }
         waveLoading.value = true
         scope.launch {
             try {
@@ -446,6 +471,9 @@ object Playback {
 
     private fun attachEnhancer(session: Int) {
         if (session == C.AUDIO_SESSION_ID_UNSET || session == enhancerSession) return
+        // Сообщаем внешним эквалайзерам (Poweramp Equalizer и т. п.) о звуковой сессии.
+        if (enhancerSession != C.AUDIO_SESSION_ID_UNSET) eqBroadcast(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION, enhancerSession)
+        eqBroadcast(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION, session)
         enhancer?.release()
         enhancer = runCatching { LoudnessEnhancer(session) }.getOrNull()
         enhancerSession = session
@@ -464,6 +492,26 @@ object Playback {
                 e.enabled = gain > 0
             }
         }
+    }
+
+    private fun eqBroadcast(action: String, session: Int) {
+        runCatching {
+            appContext.sendBroadcast(
+                Intent(action)
+                    .putExtra(AudioEffect.EXTRA_AUDIO_SESSION, session)
+                    .putExtra(AudioEffect.EXTRA_PACKAGE_NAME, appContext.packageName)
+                    .putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC),
+            )
+        }
+    }
+
+    /** Интент, открывающий установленный эквалайзер для нашей сессии (или null, если его нет). */
+    fun equalizerIntent(): Intent? {
+        val i = Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL)
+            .putExtra(AudioEffect.EXTRA_AUDIO_SESSION, player.audioSessionId)
+            .putExtra(AudioEffect.EXTRA_PACKAGE_NAME, appContext.packageName)
+            .putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
+        return if (i.resolveActivity(appContext.packageManager) != null) i else null
     }
 
     fun setNormalize(on: Boolean) {
@@ -522,43 +570,201 @@ object Playback {
         scope.launch(Dispatchers.IO) { historyFile.delete() }
     }
 
-    private fun saveHistory(list: List<Track>) {
+    private fun saveHistory(list: List<Track>) = saveTracks(historyFile, list)
+
+    private fun saveTracks(file: File, list: List<Track>) {
         val arr = JSONArray()
         list.forEach { t ->
             arr.put(
                 JSONObject().put("id", t.id).put("album", t.albumId).put("title", t.title)
                     .put("artists", t.artists).put("cover", t.coverUrl).put("dur", t.durationMs)
-                    .put("artistIds", JSONArray(t.artistList.map { "${it.id}\t${it.name}" })),
+                    .put("cutout", t.artistCutoutUrl)
+                    .put("artistIds", JSONArray(t.artistList.map { "${it.id}\t${it.name}\t${it.coverUrl.orEmpty()}" })),
             )
         }
-        val tmp = File(historyFile.path + ".tmp")
+        val tmp = File(file.path + ".tmp")
         tmp.writeText(arr.toString())
-        tmp.renameTo(historyFile)
+        tmp.renameTo(file)
     }
 
-    private fun loadHistory(): List<Track> {
-        if (!historyFile.exists()) return emptyList()
-        val arr = JSONArray(historyFile.readText())
+    private fun loadTracks(file: File): List<Track> {
+        if (!file.exists()) return emptyList()
+        val arr = JSONArray(file.readText())
+        fun JSONObject.s(k: String) = optString(k).takeIf { it.isNotEmpty() && !isNull(k) }
         return (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
             val ids = o.optJSONArray("artistIds")
             Track(
                 id = o.getString("id"),
-                albumId = o.optString("album").takeIf { it.isNotEmpty() && !o.isNull("album") },
+                albumId = o.s("album"),
                 title = o.optString("title"),
                 artists = o.optString("artists"),
-                coverUrl = o.optString("cover").takeIf { it.isNotEmpty() && !o.isNull("cover") },
+                coverUrl = o.s("cover"),
+                artistCutoutUrl = o.s("cutout"),
                 durationMs = o.optLong("dur"),
                 available = true,
                 artistList = (0 until (ids?.length() ?: 0)).map {
-                    val (id, name) = ids!!.getString(it).split('\t', limit = 2).let { p -> p[0] to p.getOrElse(1) { "" } }
-                    Artist(id, name)
+                    val p = ids!!.getString(it).split('\t')
+                    Artist(p[0], p.getOrElse(1) { "" }, p.getOrElse(2) { "" }.ifEmpty { null })
                 },
             )
         }
     }
 
-    // ---------- Мне нравится ----------
+    // ---------- Сеть ----------
+
+    private fun watchNetwork(ctx: Context) {
+        val cm = ctx.getSystemService(ConnectivityManager::class.java)
+        fun check() {
+            val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+            val now = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            if (now && !online.value) scope.launch { failedDownloads.clear(); syncDownloads() }
+            online.value = now
+        }
+        check()
+        cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(n: Network, c: NetworkCapabilities) { scope.launch { check() } }
+            override fun onLost(n: Network) { scope.launch { check() } }
+        })
+    }
+
+    /** Трек можно сыграть без интернета: скачан или целиком лежит в кэше. */
+    fun playableOffline(id: String): Boolean {
+        if (id in downloadedIds.value) return true
+        return Quality.entries.any { q ->
+            val k = "$id@${q.name}"
+            val len = ContentMetadata.getContentLength(cache.getContentMetadata(k))
+            len > 0 && cache.isCached(k, 0, len)
+        }
+    }
+
+    // ---------- Очередь ----------
+
+    /** Очередь в порядке воспроизведения (с учётом перемешивания), начиная с текущего трека. */
+    fun queue(): List<Pair<Int, Track>> {
+        val tl = player.currentTimeline
+        if (tl.isEmpty) return emptyList()
+        val out = ArrayList<Pair<Int, Track>>()
+        var i = player.currentMediaItemIndex
+        while (i != C.INDEX_UNSET && out.size < 500) {
+            known[player.getMediaItemAt(i).mediaId]?.let { out += i to it }
+            i = tl.getNextWindowIndex(i, Player.REPEAT_MODE_OFF, player.shuffleModeEnabled)
+        }
+        return out
+    }
+
+    /** Полный порядок воспроизведения (индексы элементов). */
+    private fun playOrder(): MutableList<Int> {
+        val tl = player.currentTimeline
+        val out = ArrayList<Int>()
+        if (tl.isEmpty) return out
+        var i = tl.getFirstWindowIndex(player.shuffleModeEnabled)
+        while (i != C.INDEX_UNSET) {
+            out += i
+            i = tl.getNextWindowIndex(i, Player.REPEAT_MODE_OFF, player.shuffleModeEnabled)
+        }
+        return out
+    }
+
+    private fun setShuffleOrder(order: List<Int>) {
+        player.setShuffleOrder(
+            androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder(order.toIntArray(), System.nanoTime()),
+        )
+    }
+
+    /**
+     * Вставляет трек так, чтобы он сыграл следующим ([next]) или в конце очереди.
+     * При перемешивании порядок задаём сами — иначе плеер вставит трек в случайное место.
+     */
+    private fun insert(t: Track, next: Boolean) {
+        val shuffled = player.shuffleModeEnabled
+        val order = if (shuffled) playOrder() else null
+        val at = if (next) player.currentMediaItemIndex + 1 else player.mediaItemCount
+        player.addMediaItem(at, toItem(t))
+        if (order != null) {
+            val shiftedOrder = order.map { if (it >= at) it + 1 else it }.toMutableList()
+            val pos = if (next) shiftedOrder.indexOf(player.currentMediaItemIndex) + 1 else shiftedOrder.size
+            shiftedOrder.add(pos, at)
+            setShuffleOrder(shiftedOrder)
+        }
+    }
+
+    fun playNext(t: Track) {
+        if (player.mediaItemCount == 0) return playList(listOf(t), 0, t.title)
+        insert(t, next = true)
+        messages.tryEmit("Сыграет следующим: ${t.title}")
+    }
+
+    fun addToQueue(t: Track) {
+        if (player.mediaItemCount == 0) return playList(listOf(t), 0, t.title)
+        insert(t, next = false)
+        messages.tryEmit("Добавлен в очередь: ${t.title}")
+    }
+
+    fun removeFromQueue(index: Int) {
+        if (index != player.currentMediaItemIndex && index in 0 until player.mediaItemCount) player.removeMediaItem(index)
+    }
+
+    /** Переставляет трек в очереди: [from] и [to] — позиции в списке [queue] (0 — текущий). */
+    fun moveInQueue(from: Int, to: Int) {
+        if (from == to || from == 0 || to == 0) return
+        if (player.shuffleModeEnabled) {
+            val order = playOrder()
+            val base = order.indexOf(player.currentMediaItemIndex)
+            val item = order.removeAt(base + from)
+            order.add(base + to, item)
+            setShuffleOrder(order)
+            queueVersion.value++
+        } else {
+            val cur = player.currentMediaItemIndex
+            player.moveMediaItem(cur + from, cur + to)
+        }
+    }
+
+    fun playQueueIndex(index: Int) {
+        player.seekTo(index, 0)
+        player.play()
+    }
+
+    // ---------- Ручные загрузки ----------
+
+    /** Скачать треки (альбом, плейлист, отдельный трек). Качаются в любой сети, по очереди. */
+    fun downloadTracks(list: List<Track>) {
+        val add = list.filter { it.available && it.id !in pinned.value }
+        if (add.isEmpty() && list.all { it.id in downloadedIds.value }) {
+            messages.tryEmit("Уже скачано")
+            return
+        }
+        pinned.value = pinned.value + add.associateBy { it.id }
+        list.forEach { failedDownloads -= it.id }
+        savePinned()
+        messages.tryEmit(if (list.size == 1) "Скачиваю: ${list[0].title}" else "Скачиваю ${list.size} треков")
+        syncDownloads()
+    }
+
+    /** Убрать ручные загрузки. Лайкнутые треки при включённом автоскачивании остаются. */
+    fun removeDownloads(list: List<Track>) {
+        val ids = list.map { it.id }.toSet()
+        pinned.value = pinned.value - ids
+        savePinned()
+        ids.filter { !(Prefs.downloadLikes && it in likedIds.value) }.forEach(::removeDownload)
+    }
+
+    private fun savePinned() {
+        val list = pinned.value.values.toList()
+        scope.launch(Dispatchers.IO) { runCatching { saveTracks(pinnedFile, list) } }
+    }
+
+    /** Всё, что лежит на телефоне: лайки и ручные загрузки. */
+    fun downloadedTracks(): List<Track> {
+        val ids = downloadedIds.value
+        val fromLikes = likes.value.filter { it.id in ids }
+        val seen = fromLikes.map { it.id }.toSet()
+        return fromLikes + pinned.value.values.filter { it.id in ids && it.id !in seen }
+    }
+
+    // ---------- Мне нравится ----------    // ---------- Мне нравится ----------
 
     fun loadLikes() {
         if (likesLoading.value) return
@@ -578,7 +784,7 @@ object Playback {
                 }
                 likes.value = result.toList()
                 // Убираем загрузки треков, с которых сняли лайк в другом приложении.
-                (downloadedIds.value - likedIds.value).forEach(::removeDownload)
+                (downloadedIds.value - likedIds.value - pinned.value.keys).forEach(::removeDownload)
                 syncDownloads()
             } catch (e: Exception) {
                 messages.emit(errText(e))
@@ -599,7 +805,17 @@ object Playback {
         shuffled: Boolean = false,
         src: Source = Source.QUEUE,
     ) {
-        val playable = all.filter { it.available }
+        var playable = all.filter { it.available }
+        if (!online.value) {
+            // Без сети оставляем только то, что уже есть на телефоне.
+            val target = all.getOrNull(index)
+            playable = playable.filter { playableOffline(it.id) }
+            if (playable.isEmpty()) {
+                messages.tryEmit("Нет сети — здесь нет скачанных треков")
+                return
+            }
+            if (target != null && target !in playable && !shuffled) messages.tryEmit("Нет сети — этот трек не скачан")
+        }
         if (playable.isEmpty()) {
             messages.tryEmit("Нет доступных треков")
             return
@@ -626,7 +842,7 @@ object Playback {
             try {
                 val uid = uid()
                 withContext(Dispatchers.IO) { api.setLike(uid, t.key, !wasLiked) }
-                if (wasLiked) removeDownload(t.id) else {
+                if (wasLiked) { if (t.id !in pinned.value) removeDownload(t.id) } else {
                     urgentDownloads += t.id
                     syncDownloads()
                 }
@@ -733,12 +949,14 @@ object Playback {
      * докачивает только по Wi‑Fi, чтобы не съесть мобильный трафик сотнями треков.
      */
     fun syncDownloads() {
-        if (!Prefs.downloadLikes || downloadJob?.isActive == true) return
+        if (downloadJob?.isActive == true) return
         downloadJob = scope.launch {
-            while (Prefs.downloadLikes && loggedIn.value) {
+            while (loggedIn.value && online.value) {
                 val skip = downloadedIds.value + failedDownloads
-                val id = urgentDownloads.firstOrNull { it in likedIds.value && it !in skip }
-                    ?: if (Prefs.unmetered) likes.value.firstOrNull { it.available && it.id !in skip }?.id else null
+                val likesOn = Prefs.downloadLikes
+                val id = (if (likesOn) urgentDownloads.firstOrNull { it in likedIds.value && it !in skip } else null)
+                    ?: pinned.value.keys.firstOrNull { it !in skip }
+                    ?: if (likesOn && Prefs.unmetered) likes.value.firstOrNull { it.available && it.id !in skip }?.id else null
                 if (id == null) break
                 urgentDownloads.remove(id)
                 downloadingId.value = id
@@ -787,11 +1005,15 @@ object Playback {
 
     fun setDownloadLikes(on: Boolean) {
         Prefs.downloadLikes = on
-        if (on) syncDownloads() else {
+        if (!on) {
             downloadJob?.cancel()
             downloadWriter?.cancel()
         }
+        syncDownloads() // ручные загрузки продолжаются
     }
+
+    /** Сколько ручных загрузок ещё в очереди. */
+    fun pendingPinned(): Int = (pinned.value.keys - downloadedIds.value - failedDownloads).size
 
     fun downloadBytes(): Long = downloads.cacheSpace
 
@@ -805,6 +1027,8 @@ object Playback {
         downloadJob?.cancel()
         downloadWriter?.cancel()
         downloadedIds.value = emptySet()
+        pinned.value = emptyMap()
+        runCatching { pinnedFile.delete() }
         for (k in downloads.keys.toList()) runCatching { downloads.removeResource(k) }
     }
 

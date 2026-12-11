@@ -124,6 +124,11 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.draw.drawWithContent
 import coil3.compose.AsyncImage
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -147,8 +152,8 @@ private const val MB = 1024L * 1024L
 fun WaveTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = darkColorScheme(
-            primary = Color(0xFFB39DFF),
-            onPrimary = Color(0xFF1C1040),
+            primary = animatedAccent().let { it },
+            onPrimary = onAccent(animatedAccent()),
             secondary = Color(0xFFFF8FB1),
             background = Color(0xFF0E0E13),
             surface = Color(0xFF15151C),
@@ -319,6 +324,8 @@ fun MainScreen(snackbar: SnackbarHostState) {
     val sheet = remember { PlayerSheet(sheetScope) }
     val current by Playback.current.collectAsState()
     val playing by Playback.isPlaying.collectAsState()
+    LaunchedEffect(Unit) { Accent.enabled = Prefs.coverColors }
+    CoverAccentEffect(current?.coverUrl)
     // Пока играет музыка, фон главного экрана — размытая обложка; на паузе плавно гаснет.
     val bgAlpha by animateFloatAsState(if (playing) 1f else 0f, tween(600), label = "bg")
 
@@ -327,6 +334,7 @@ fun MainScreen(snackbar: SnackbarHostState) {
         Scaffold(
             containerColor = Color.Transparent,
             snackbarHost = { SnackbarHost(snackbar) },
+            topBar = { Box(Modifier.statusBarsPadding()) { OfflineBanner() } },
             bottomBar = {
                 Column {
                     current?.let {
@@ -365,6 +373,7 @@ fun MainScreen(snackbar: SnackbarHostState) {
         }
         val c = current
         if (c != null && sheet.visible) FullPlayer(c, sheet)
+        TrackMenuSheet(onNavigate = { sheet.close() })
     }
 }
 
@@ -708,6 +717,32 @@ fun WaveNowPlaying(t: Track, playing: Boolean, onOpen: () -> Unit) {
                         )
                         Cover(tr.coverUrl, Modifier.fillMaxWidth(0.32f).aspectRatio(1f), corner = 14.dp)
                     }
+                } else if (tr.artistList.firstOrNull()?.coverUrl != null) {
+                    // Портрета без фона нет — берём обычное фото артиста, края растворяются в фоне.
+                    val photo = tr.artistList.first().coverUrl!!.replace("400x400", "800x800")
+                    Box(
+                        Modifier.fillMaxWidth().aspectRatio(1f).swipeTracks(tr.id).clickable(onClick = onOpen),
+                        contentAlignment = Alignment.BottomCenter,
+                    ) {
+                        AsyncImage(
+                            model = photo,
+                            contentDescription = tr.artists,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize(0.92f)
+                                .align(Alignment.TopCenter)
+                                .clip(RoundedCornerShape(28.dp))
+                                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                                .drawWithContent {
+                                    drawContent()
+                                    drawRect(
+                                        Brush.verticalGradient(0.55f to Color.Black, 1f to Color.Transparent),
+                                        blendMode = BlendMode.DstIn,
+                                    )
+                                },
+                        )
+                        Cover(tr.coverUrl, Modifier.fillMaxWidth(0.32f).aspectRatio(1f), corner = 14.dp)
+                    }
                 } else {
                     Spacer(Modifier.height(8.dp))
                     Cover(
@@ -788,13 +823,18 @@ fun LikesTab() {
 }
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 fun TrackRow(t: Track, isCurrent: Boolean, onClick: () -> Unit) {
+    val online by Playback.online.collectAsState()
+    val dl by Playback.downloadedIds.collectAsState()
+    // Без сети приглушаем треки, которых нет на телефоне.
+    val reachable = remember(t.id, online, dl) { online || Playback.playableOffline(t.id) }
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable(enabled = t.available, onClick = onClick)
+            .combinedClickable(enabled = t.available, onLongClick = { TrackMenu.open(t) }, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 6.dp)
-            .alpha(if (t.available) 1f else 0.4f),
+            .alpha(if (t.available && reachable) 1f else 0.4f),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Cover(t.coverUrl, Modifier.size(48.dp))
@@ -873,6 +913,30 @@ fun SettingsTab() {
         }
 
         HorizontalDivider(Modifier.padding(vertical = 16.dp))
+
+        val ctx = androidx.compose.ui.platform.LocalContext.current
+        OutlinedButton(onClick = {
+            val i = Playback.equalizerIntent()
+            if (i != null) ctx.startActivity(i) else Playback.messages.tryEmit("Эквалайзер не найден")
+        }, modifier = Modifier.padding(top = 8.dp)) {
+            Icon(Icons.Rounded.Equalizer, null, Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Эквалайзер")
+        }
+        Text(
+            "Откроет установленный эквалайзер (например, Poweramp Equalizer) — плеер сообщает ему свою звуковую сессию",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        HorizontalDivider(Modifier.padding(vertical = 16.dp))
+
+        var coverColors by remember { mutableStateOf(Prefs.coverColors) }
+        SwitchRow(
+            "Цвета под обложку",
+            "Кнопки и акценты окрашиваются в цвет обложки текущего трека",
+            coverColors,
+        ) { coverColors = it; Prefs.coverColors = it; Accent.enabled = it }
 
         var lyrics by remember { mutableStateOf(Prefs.lyrics) }
         SwitchRow(
@@ -999,6 +1063,7 @@ fun FullPlayer(t: Track, sheet: PlayerSheet) {
     val progress = rememberProgress()
     var showLyrics by rememberSaveable { mutableStateOf(false) }
     var showSleep by remember { mutableStateOf(false) }
+    var showQueue by remember { mutableStateOf(false) }
     var pickArtist by remember { mutableStateOf<Track?>(null) }
     val lyricsOn = Prefs.lyrics && t.hasLyrics
     fun goArtist() = openArtistOf(t) { pickArtist = it }.also { if (t.artistList.size == 1) sheet.close() }
@@ -1037,6 +1102,7 @@ fun FullPlayer(t: Track, sheet: PlayerSheet) {
                     tint = if (sleepAt != null || sleepAfter) MaterialTheme.colorScheme.primary else LocalContentColor.current,
                 )
             }
+            IconButton(onClick = { TrackMenu.open(t) }) { Icon(Icons.Rounded.MoreVert, "Меню трека") }
         }
         sleepStatus(sleepAt, sleepAfter)?.let {
             Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
@@ -1084,22 +1150,22 @@ fun FullPlayer(t: Track, sheet: PlayerSheet) {
             SeekHoldButton(Icons.Rounded.SkipNext, "Дальше", forward = true, size = 56.dp, iconSize = 36.dp)
             LikeButton(t)
         }
-        if (source != Playback.Source.WAVE) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                IconButton(onClick = Playback::toggleShuffle) {
-                    Icon(
-                        Icons.Rounded.Shuffle, "Перемешать",
-                        tint = if (shuffle) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                IconButton(onClick = Playback::randomTrack) { Icon(Icons.Rounded.Casino, "Случайный трек") }
-            }
-        } else {
-            Spacer(Modifier.height(48.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            if (source != Playback.Source.WAVE) IconButton(onClick = Playback::toggleShuffle) {
+                Icon(
+                    Icons.Rounded.Shuffle, "Перемешать",
+                    tint = if (shuffle) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else Spacer(Modifier.width(48.dp))
+            IconButton(onClick = { showQueue = true }) { Icon(Icons.AutoMirrored.Rounded.QueueMusic, "Очередь") }
+            if (source != Playback.Source.WAVE) IconButton(onClick = Playback::randomTrack) {
+                Icon(Icons.Rounded.Casino, "Случайный трек")
+            } else Spacer(Modifier.width(48.dp))
         }
         Spacer(Modifier.height(8.dp))
     }
     }
     if (showSleep) SleepTimerSheet { showSleep = false }
+    if (showQueue) QueueSheet { showQueue = false }
     ArtistPicker(pickArtist) { pickArtist = null; if (Nav.stack.isNotEmpty()) sheet.close() }
 }

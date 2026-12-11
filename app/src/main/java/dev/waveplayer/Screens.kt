@@ -478,7 +478,7 @@ fun ArtistScreen(s: Screen.ArtistS) {
 fun AlbumScreen(s: Screen.AlbumS) {
     val (data, err, retry) = rememberLoad(s) { Playback.api.album(s.id) }
     Column(Modifier.fillMaxSize()) {
-        TopBar(data?.first?.title ?: s.title)
+        TopBar(data?.first?.title ?: s.title) { data?.second?.let { DownloadListButton(it) } }
         if (data == null) { Loading(err, retry); return@Column }
         val (album, tracks) = data
         LazyColumn(Modifier.fillMaxSize()) {
@@ -494,7 +494,7 @@ fun AlbumScreen(s: Screen.AlbumS) {
 fun PlaylistScreen(p: PlaylistRef) {
     val (tracks, err, retry) = rememberLoad(p) { Playback.api.playlistTracks(p.uid, p.kind) }
     Column(Modifier.fillMaxSize()) {
-        TopBar(p.title)
+        TopBar(p.title) { tracks?.let { DownloadListButton(it) } }
         if (tracks == null) { Loading(err, retry); return@Column }
         LazyColumn(Modifier.fillMaxSize()) {
             item { Header(p.coverUrl, p.title, p.subtitle.ifEmpty { "${tracks.size} треков" }) }
@@ -545,7 +545,9 @@ fun HistoryScreen() {
 fun DownloadsScreen() {
     val downloaded by Playback.downloadedIds.collectAsState()
     val likes by Playback.likes.collectAsState()
-    val list = remember(downloaded, likes) { likes.filter { it.id in downloaded } }
+    val pinned by Playback.pinned.collectAsState()
+    val list = remember(downloaded, likes, pinned) { Playback.downloadedTracks() }
+    val pending = remember(downloaded, pinned) { Playback.pendingPinned() }
     val total = remember(list) { list.sumOf { Playback.downloadedSize(it.id) } }
     var confirm by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -554,7 +556,8 @@ fun DownloadsScreen() {
             if (list.isNotEmpty()) TextButton(onClick = { confirm = true }) { Text("Удалить все") }
         }
         Text(
-            "${list.size} треков · ${fmtSize(total)} · играют без интернета",
+            "${list.size} треков · ${fmtSize(total)} · играют без интернета" +
+                if (pending > 0) "\nВ очереди на скачивание: $pending" else "",
             Modifier.padding(horizontal = 16.dp),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
