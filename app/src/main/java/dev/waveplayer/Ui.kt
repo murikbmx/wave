@@ -608,8 +608,17 @@ fun Modifier.swipeTracks(key: Any): Modifier {
                     val x = offset.value
                     scope.launch {
                         when {
-                            x < -threshold -> { offset.animateTo(-size.width.toFloat(), tween(150)); Playback.next() }
-                            x > threshold -> { offset.animateTo(size.width.toFloat(), tween(150)); Playback.prev() }
+                            x < -threshold -> {
+                                offset.animateTo(-size.width.toFloat(), tween(150)); Playback.next()
+                                // если трек так и не сменился (например, волна не догрузилась) — вернуть обложку
+                                delay(1500); offset.animateTo(0f)
+                            }
+                            x > threshold -> {
+                                if (Playback.prevTrack()) {
+                                    offset.animateTo(size.width.toFloat(), tween(150))
+                                    delay(1500); offset.animateTo(0f)
+                                } else offset.animateTo(0f)
+                            }
                             else -> offset.animateTo(0f)
                         }
                     }

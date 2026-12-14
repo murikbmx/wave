@@ -940,6 +940,13 @@ object Playback {
         else player.seekToPreviousMediaItem()
     }
 
+    /** Сразу на предыдущий трек (без перемотки в начало текущего). false — предыдущего нет. */
+    fun prevTrack(): Boolean {
+        if (!player.hasPreviousMediaItem()) { player.seekTo(0); return false }
+        player.seekToPreviousMediaItem()
+        return true
+    }
+
     /** Перемотка на [deltaMs] от текущего места (у конца не проскакиваем в следующий трек). */
     fun seekBy(deltaMs: Long) {
         val d = player.duration
