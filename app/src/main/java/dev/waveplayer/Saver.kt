@@ -31,7 +31,10 @@ object Saver {
     private lateinit var ctx: Context
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private class Job(val track: Track, val auto: Boolean)
+    /** Трек для сохранения; [sub] — подпапка внутри «Музыка/Волна» (для плейлистов), null — сама «Волна». */
+    private class Job(val track: Track, val auto: Boolean, val sub: String? = null) {
+        val key get() = "${sub.orEmpty()}/${track.id}"
+    }
     private val queue = Channel<Job>(Channel.UNLIMITED)
     private val queued = HashSet<String>()
 
@@ -59,24 +62,28 @@ object Saver {
     fun autoSync() {
         if (!Prefs.saveAll || !Prefs.unmetered || !Playback.online.value) return
         val todo = Playback.downloadedTracks().filter { it.id !in savedIds.value }
-        val add = synchronized(queued) { todo.filter { it.available && queued.add(it.id) } }
-        add.forEach { queue.trySend(Job(it, auto = true)) }
+        val jobs = synchronized(queued) { todo.filter { it.available }.map { Job(it, auto = true) }.filter { queued.add(it.key) } }
+        jobs.forEach { queue.trySend(it) }
     }
 
-    fun save(list: List<Track>) {
-        val add = synchronized(queued) { list.filter { it.available && queued.add(it.id) } }
-        if (add.isEmpty()) {
+    /** Сохранить плейлист папкой «Музыка/Волна/Название плейлиста» со всеми его треками. */
+    fun savePlaylist(title: String, list: List<Track>) = save(list, sub = safeName(title.ifBlank { "Плейлист" }))
+
+    fun save(list: List<Track>, sub: String? = null) {
+        val jobs = synchronized(queued) { list.filter { it.available }.map { Job(it, auto = false, sub) }.filter { queued.add(it.key) } }
+        if (jobs.isEmpty()) {
             Playback.messages.tryEmit(if (list.any { it.available }) "Уже сохраняется" else "Трек недоступен")
             return
         }
         val (done, total) = progress.value ?: (0 to 0)
-        progress.value = done to total + add.size
-        val fmt = if (Prefs.saveFlac) "FLAC" else "MP3"
+        progress.value = done to total + jobs.size
+        val fmt = Prefs.saveFormatShort
+        val where = "Музыка/$FOLDER" + (sub?.let { "/$it" } ?: "")
         Playback.messages.tryEmit(
-            if (add.size == 1) "Сохраняю в «Музыка/$FOLDER» ($fmt): ${add[0].title}"
-            else "Сохраняю ${add.size} треков в «Музыка/$FOLDER» ($fmt)",
+            if (jobs.size == 1) "Сохраняю в «$where» ($fmt): ${jobs[0].track.title}"
+            else "Сохраняю ${jobs.size} треков в «$where» ($fmt)",
         )
-        add.forEach { queue.trySend(Job(it, auto = false)) }
+        jobs.forEach { queue.trySend(it) }
     }
 
     private fun markSaved(id: String) {
@@ -93,12 +100,12 @@ object Saver {
             val t = job.track
             // Фоновое сохранение — только по Wi‑Fi и пока тумблер включён; остальное подхватим позже.
             if (job.auto && (!Prefs.saveAll || !Prefs.unmetered)) {
-                synchronized(queued) { queued.remove(t.id) }
+                synchronized(queued) { queued.remove(job.key) }
                 continue
             }
-            val result = runCatching { saveOne(t) }.getOrElse { android.util.Log.w("Saver", "Не сохранён ${t.id}", it); null }
-            if (result != null) markSaved(t.id)
-            synchronized(queued) { queued.remove(t.id) }
+            val result = runCatching { saveOne(t, job.sub) }.getOrElse { android.util.Log.w("Saver", "Не сохранён ${t.id}", it); null }
+            if (result != null && job.sub == null) markSaved(t.id)
+            synchronized(queued) { queued.remove(job.key) }
             if (job.auto) {
                 if (result == true) autoSaved++
                 if (queue.isEmpty && autoSaved > 0) {
@@ -117,7 +124,7 @@ object Saver {
                 progress.value = null
                 Playback.messages.tryEmit(
                     listOfNotNull(
-                        if (saved > 0) "Сохранено в «Музыка/$FOLDER»: $saved" else null,
+                        if (saved > 0) "Сохранено в «Музыку»: $saved" else null,
                         if (skipped > 0) "уже были: $skipped" else null,
                         if (failed > 0) "не удалось: $failed" else null,
                     ).joinToString(", ").replaceFirstChar { it.uppercase() },
@@ -130,17 +137,32 @@ object Saver {
     }
 
     /** true — сохранён, false — такой файл уже есть. Ошибка — исключение. */
-    private fun saveOne(t: Track): Boolean {
+    private fun saveOne(t: Track, sub: String?): Boolean {
         val flac = Prefs.saveFlac
         val base = fileName(t)
-        // Уже лежит в любом формате (например, FLAC у трека не нашлось и сохранили MP3) — не качаем снова.
-        if (exists("$base.flac") || (!flac && exists("$base.mp3"))) return false
+        val path = relPath(sub)
+        // Уже лежит: FLAC — всегда достаточно; MP3 — если выбран MP3.
+        if (exists(path, "$base.flac") || (!flac && exists(path, "$base.mp3"))) return false
+
+        // Для плейлиста: если трек уже есть в «Музыка/Волна» — просто копируем, без интернета.
+        if (sub != null) {
+            val root = relPath(null)
+            listOf("$base.flac", "$base.mp3").firstOrNull { exists(root, it) }?.let { name ->
+                if (exists(path, name)) return false
+                val tmp = File(File(ctx.cacheDir, "save").apply { mkdirs() }, "${t.id}.copy")
+                try {
+                    open(root, name)!!.use { i -> tmp.outputStream().use { i.copyTo(it) } }
+                    publish(tmp, path, name, if (name.endsWith(".flac")) "audio/flac" else "audio/mpeg")
+                    return true
+                } finally { tmp.delete() }
+            }
+        }
 
         val api = Playback.api
         val (url, codec) = api.fileUrl(t.id, flac)
         val ext = if (codec == "mp3") "mp3" else "flac"
         val name = "$base.$ext"
-        if (exists(name)) return false
+        if (exists(path, name)) return false
         val meta = runCatching { api.fileMeta(t.id) }.getOrNull()
 
         val dir = File(ctx.cacheDir, "save").apply { mkdirs() }
@@ -153,17 +175,18 @@ object Saver {
             val cover = (meta?.coverUrl ?: t.coverUrl)?.let { runCatching { fetch(it) }.getOrNull() }
             val tags = Tags(t.title, t.artists, meta?.album, meta?.year, meta?.trackNo, meta?.genre, cover)
             if (ext == "flac") Tagger.flac(raw, out, tags) else Tagger.mp3(raw, out, tags)
-            publish(out, name, if (ext == "flac") "audio/flac" else "audio/mpeg")
+            publish(out, path, name, if (ext == "flac") "audio/flac" else "audio/mpeg")
+            // Сохранили FLAC вместо старого MP3 этого же трека — MP3 убираем, чтобы не было дублей.
+            if (ext == "flac") remove(path, "$base.mp3")
             return true
         } finally {
             raw.delete(); unpacked.delete(); out.delete()
         }
     }
 
-    private fun fileName(t: Track): String {
-        val s = "${t.artists.ifEmpty { "Неизвестный исполнитель" }} - ${t.title}"
-        return s.replace(Regex("""[\\/:*?"<>|\u0000-\u001f]"""), "_").trim().take(150)
-    }
+    private fun fileName(t: Track): String = safeName("${t.artists.ifEmpty { "Неизвестный исполнитель" }} - ${t.title}")
+
+    private fun safeName(s: String) = s.replace(Regex("""[\\/:*?"<>|\u0000-\u001f]"""), "_").trim().take(150)
 
     private fun download(url: String, to: File) {
         Playback.api.http.newCall(Request.Builder().url(url).build()).execute().use { r ->
@@ -180,24 +203,40 @@ object Saver {
 
     // ---------- Папка «Музыка/Волна» ----------
 
-    private val relPath = Environment.DIRECTORY_MUSIC + "/" + FOLDER + "/"
+    /** Путь для MediaStore: «Music/Волна/» или «Music/Волна/<подпапка>/». */
+    private fun relPath(sub: String?) = Environment.DIRECTORY_MUSIC + "/" + FOLDER + "/" + (sub?.let { "$it/" } ?: "")
 
-    private fun legacyDir() = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), FOLDER)
+    private fun legacyDir(path: String) = File(Environment.getExternalStorageDirectory(), path)
 
-    private fun exists(name: String): Boolean {
-        if (Build.VERSION.SDK_INT < 29) return File(legacyDir(), name).exists()
+    private fun find(path: String, name: String): android.net.Uri? {
         ctx.contentResolver.query(
             MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
             arrayOf(MediaStore.MediaColumns._ID),
             "${MediaStore.MediaColumns.RELATIVE_PATH}=? AND ${MediaStore.MediaColumns.DISPLAY_NAME}=?",
-            arrayOf(relPath, name), null,
-        )?.use { return it.count > 0 }
-        return false
+            arrayOf(path, name), null,
+        )?.use { c ->
+            if (c.moveToFirst()) return android.content.ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, c.getLong(0))
+        }
+        return null
     }
 
-    private fun publish(file: File, name: String, mime: String) {
+    private fun remove(path: String, name: String) {
+        runCatching {
+            if (Build.VERSION.SDK_INT < 29) File(legacyDir(path), name).delete()
+            else find(path, name)?.let { ctx.contentResolver.delete(it, null, null) }
+        }
+    }
+
+    private fun exists(path: String, name: String): Boolean =
+        if (Build.VERSION.SDK_INT < 29) File(legacyDir(path), name).exists() else find(path, name) != null
+
+    private fun open(path: String, name: String): InputStream? =
+        if (Build.VERSION.SDK_INT < 29) File(legacyDir(path), name).takeIf { it.exists() }?.inputStream()
+        else find(path, name)?.let { ctx.contentResolver.openInputStream(it) }
+
+    private fun publish(file: File, path: String, name: String, mime: String) {
         if (Build.VERSION.SDK_INT < 29) {
-            val dest = File(legacyDir().apply { mkdirs() }, name)
+            val dest = File(legacyDir(path).apply { mkdirs() }, name)
             file.copyTo(dest, overwrite = true)
             MediaScannerConnection.scanFile(ctx, arrayOf(dest.path), arrayOf(mime), null)
             return
@@ -206,7 +245,7 @@ object Saver {
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
             put(MediaStore.MediaColumns.MIME_TYPE, mime)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, path)
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         val uri = cr.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
@@ -421,9 +460,30 @@ object Tagger {
         out.write(be32(3)) // обложка спереди
         out.write(be32(m.size)); out.write(m)
         out.write(be32(0)) // без описания
-        repeat(4) { out.write(be32(0)) } // ширина, высота, глубина, палитра — необязательны
+        // Настоящие размеры: часть плееров не показывает обложку с нулевыми шириной/высотой.
+        val (w, h) = imageSize(img) ?: (0 to 0)
+        out.write(be32(w)); out.write(be32(h))
+        out.write(be32(if (w > 0) 24 else 0)) // глубина цвета
+        out.write(be32(0)) // палитры нет
         out.write(be32(img.size)); out.write(img)
         return out.toByteArray()
+    }
+
+    /** Ширина и высота JPEG (по маркеру SOF) или PNG (по IHDR). */
+    private fun imageSize(b: ByteArray): Pair<Int, Int>? {
+        fun u16(i: Int) = ((b[i].toInt() and 0xff) shl 8) or (b[i + 1].toInt() and 0xff)
+        fun u32(i: Int) = (u16(i) shl 16) or u16(i + 2)
+        if (b.size > 24 && b[0] == 0x89.toByte() && b[1] == 'P'.code.toByte()) return u32(16) to u32(20)
+        if (b.size < 4 || b[0] != 0xFF.toByte() || b[1] != 0xD8.toByte()) return null
+        var i = 2
+        while (i + 9 < b.size) {
+            if (b[i] != 0xFF.toByte()) { i++; continue }
+            val m = b[i + 1].toInt() and 0xff
+            if (m == 0xD8 || m == 0x01 || m in 0xD0..0xD7 || m == 0xFF) { i++; continue }
+            if (m in 0xC0..0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) return u16(i + 7) to u16(i + 5)
+            i += 2 + u16(i + 2)
+        }
+        return null
     }
 
     private fun mime(img: ByteArray) =

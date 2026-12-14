@@ -152,7 +152,7 @@ fun TrackMenuSheet(onNavigate: () -> Unit) {
                 else -> MenuItem(Icons.Rounded.Download, "Скачать") { Playback.downloadTracks(listOf(t)); close() }
             }
             val saveFiles = rememberSaveFiles()
-            MenuItem(Icons.Rounded.Save, "Сохранить в «Музыку» (${if (Prefs.saveFlac) "FLAC" else "MP3"})") {
+            MenuItem(Icons.Rounded.Save, "Сохранить в «Музыку» (${Prefs.saveFormatShort})") {
                 saveFiles(listOf(t)); close()
             }
             t.albumId?.let { album ->
@@ -380,11 +380,11 @@ fun DownloadListButton(list: List<Track>) {
 
 /** Сохранить треки файлами в «Музыка/Волна»; на Android 8–9 сначала спросит доступ к памяти. */
 @Composable
-fun rememberSaveFiles(): (List<Track>) -> Unit {
+fun rememberSaveFiles(playlistTitle: String? = null): (List<Track>) -> Unit {
     val ctx = LocalContext.current
     var pending by remember { mutableStateOf<List<Track>?>(null) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        pending?.let { if (ok) Saver.save(it) else Playback.messages.tryEmit("Без доступа к памяти сохранить не получится") }
+        pending?.let { if (ok) doSave(playlistTitle, it) else Playback.messages.tryEmit("Без доступа к памяти сохранить не получится") }
         pending = null
     }
     return { list ->
@@ -393,17 +393,23 @@ fun rememberSaveFiles(): (List<Track>) -> Unit {
         ) {
             pending = list
             ask.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-        } else Saver.save(list)
+        } else doSave(playlistTitle, list)
     }
 }
 
-/** Кнопка «Сохранить в Музыку» для альбома или плейлиста. */
+private fun doSave(playlistTitle: String?, list: List<Track>) =
+    if (playlistTitle != null) Saver.savePlaylist(playlistTitle, list) else Saver.save(list)
+
+/**
+ * Кнопка «Сохранить в Музыку» для альбома или плейлиста. С [playlistTitle] треки
+ * сохраняются отдельной папкой «Музыка/Волна/<название плейлиста>».
+ */
 @Composable
-fun SaveListButton(list: List<Track>) {
+fun SaveListButton(list: List<Track>, playlistTitle: String? = null) {
     val avail = list.filter { it.available }
     if (avail.isEmpty()) return
     val progress by Saver.progress.collectAsState()
-    val saveFiles = rememberSaveFiles()
+    val saveFiles = rememberSaveFiles(playlistTitle)
     var confirm by remember { mutableStateOf(false) }
     IconButton(onClick = { confirm = true }) {
         val p = progress
@@ -412,15 +418,17 @@ fun SaveListButton(list: List<Track>) {
         } else Icon(Icons.Rounded.Save, "Сохранить в «Музыку»")
     }
     if (confirm) {
-        val flac = Prefs.saveFlac
         AlertDialog(
             onDismissRequest = { confirm = false },
-            title = { Text("Сохранить в «Музыку»?") },
+            title = { Text(if (playlistTitle != null) "Сохранить плейлист в «Музыку»?" else "Сохранить в «Музыку»?") },
             text = {
                 Text(
-                    "${avail.size} ${plural(avail.size, "трек", "трека", "треков")} в папку «Музыка/${Saver.FOLDER}» в формате " +
-                        (if (flac) "FLAC (около 30 МБ на трек; если FLAC нет — MP3)" else "MP3 320 кбит/с (около 8 МБ на трек)") +
-                        ", всего примерно ${fmtSize(avail.size * (if (flac) 30L else 8L) * 1024 * 1024)}. Формат меняется в настройках.",
+                    "${avail.size} ${plural(avail.size, "трек", "трека", "треков")} в папку «Музыка/${Saver.FOLDER}" + (playlistTitle?.let { "/$it" } ?: "") + "». " +
+                        (if (Prefs.saveFormat == SaveFormat.AUTO) "Формат «Авто»: сейчас " else "Формат ") +
+                        (if (Prefs.saveFlac) "FLAC (если у трека нет FLAC — MP3), около 30 МБ на трек"
+                        else "MP3 320 кбит/с, около 8 МБ на трек") +
+                        ", всего до ${fmtSize(avail.size * (if (Prefs.saveFlac) 30L else 8L) * 1024 * 1024)}. " +
+                        "Уже сохранённые треки повторно не качаются. Формат меняется в настройках.",
                 )
             },
             confirmButton = { TextButton(onClick = { confirm = false; saveFiles(avail) }) { Text("Сохранить") } },

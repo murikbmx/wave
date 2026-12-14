@@ -55,6 +55,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -355,7 +356,10 @@ fun SearchTab() {
 @Composable
 fun LibraryTab() {
     val (personal, _, _) = rememberLoad("personal") { Playback.api.personalPlaylists() }
-    val (mine, mineErr, retry) = rememberLoad("mine") { Playback.api.myPlaylists(Prefs.uid) }
+    val plVersion by MyPlaylists.version.collectAsState()
+    val (mine, mineErr, retry) = rememberLoad("mine" to plVersion) { Playback.api.myPlaylists(Prefs.uid) }
+    var creating by remember { mutableStateOf(false) }
+    if (creating) CreatePlaylistDialog { creating = false }
     val history by Playback.history.collectAsState()
     val downloaded by Playback.downloadedIds.collectAsState()
 
@@ -377,9 +381,10 @@ fun LibraryTab() {
             item { TileRow(personal) { PlaylistTile(it) } }
         }
         item { SectionTitle("Мои плейлисты") }
+        item { LibraryLink(Icons.Rounded.Add, "Создать плейлист", "Название — и сразу отмечайте треки") { creating = true } }
         when {
             mine == null -> item { Box(Modifier.fillMaxWidth().height(120.dp)) { Loading(mineErr, retry) } }
-            mine.isEmpty() -> item { Text("Плейлистов нет", Modifier.padding(16.dp)) }
+            mine.isEmpty() -> item { }
             else -> if (cols > 0) tileGrid(mine, cols, { "${it.uid}:${it.kind}" }) { PlaylistTile(it) }
             else items(mine, key = { "${it.uid}:${it.kind}" }) { p ->
                 Row(
@@ -523,13 +528,19 @@ fun AlbumScreen(s: Screen.AlbumS) {
 
 @Composable
 fun PlaylistScreen(p: PlaylistRef) {
-    val (tracks, err, retry) = rememberLoad(p) { Playback.api.playlistTracks(p.uid, p.kind) }
+    var reload by remember(p) { mutableStateOf(0) }
+    val (tracks, err, retry) = rememberLoad(p to reload) { Playback.api.playlistTracks(p.uid, p.kind) }
+    val mine = MyPlaylists.isMine(p)
     Column(Modifier.fillMaxSize()) {
-        TopBar(p.title) { tracks?.let { SaveListButton(it); DownloadListButton(it) } }
+        TopBar(p.title) {
+            tracks?.let { SaveListButton(it, playlistTitle = p.title); DownloadListButton(it) }
+            if (mine) DeletePlaylistButton(p)
+        }
         if (tracks == null) { Loading(err, retry); return@Column }
         LazyColumn(Modifier.fillMaxSize()) {
-            item { Header(p.coverUrl, p.title, p.subtitle.ifEmpty { "${tracks.size} треков" }) }
-            item { PlayButtons(tracks, p.title) }
+            item { Header(tracks.firstOrNull()?.coverUrl ?: p.coverUrl, p.title, p.subtitle.ifEmpty { "${tracks.size} треков" }) }
+            if (tracks.isNotEmpty()) item { PlayButtons(tracks, p.title) }
+            if (mine) item { MyPlaylistControls(p, tracks) { reload++ } }
             itemsIndexed(tracks, key = { i, t -> "$i:${t.id}" }) { i, t -> QueueTrackRow(t, tracks, i, p.title) }
             item { Spacer(Modifier.height(16.dp)) }
         }

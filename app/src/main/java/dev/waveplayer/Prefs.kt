@@ -5,6 +5,13 @@ import android.content.SharedPreferences
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 
+/** Формат при сохранении в «Музыку». */
+enum class SaveFormat(val label: String) {
+    AUTO("Авто — по Wi‑Fi FLAC, по мобильной сети MP3"),
+    FLAC("FLAC — без потерь (~30 МБ на трек); если у трека нет FLAC — MP3"),
+    MP3("MP3 — 320 кбит/с (~8 МБ на трек)"),
+}
+
 enum class Quality(val kbps: Int, val label: String) {
     AUTO(0, "Автоматически — лучшее, что тянет сеть"),
     LOSSLESS(9999, "Без потерь — FLAC (~30 МБ на трек)"),
@@ -45,10 +52,22 @@ object Prefs {
         get() = sp.getBoolean("downloadLikes", true)
         set(v) = sp.edit().putBoolean("downloadLikes", v).apply()
 
-    /** Формат файлов при сохранении в «Музыку»: FLAC (без потерь) или MP3. */
-    var saveFlac: Boolean
-        get() = sp.getBoolean("saveFlac", false)
-        set(v) = sp.edit().putBoolean("saveFlac", v).apply()
+    var saveFormat: SaveFormat
+        get() = sp.getString("saveFormat", null)?.let { runCatching { SaveFormat.valueOf(it) }.getOrNull() }
+            ?: if (sp.contains("saveFlac")) (if (sp.getBoolean("saveFlac", false)) SaveFormat.FLAC else SaveFormat.MP3) else SaveFormat.AUTO
+        set(v) = sp.edit().putString("saveFormat", v.name).apply()
+
+    /** Сохранять сейчас во FLAC (если у трека нет — MP3)? В «Авто» — только по Wi‑Fi. */
+    val saveFlac: Boolean
+        get() = when (saveFormat) {
+            SaveFormat.FLAC -> true
+            SaveFormat.MP3 -> false
+            SaveFormat.AUTO -> unmetered
+        }
+
+    /** Подпись формата для меню: «FLAC», «MP3» или «Авто: FLAC». */
+    val saveFormatShort: String
+        get() = (if (saveFormat == SaveFormat.AUTO) "Авто: " else "") + (if (saveFlac) "FLAC" else "MP3")
 
     /** Всё скачанное (лайки, альбомы, плейлисты) сохранять ещё и файлами в «Музыку». */
     var saveAll: Boolean

@@ -928,6 +928,7 @@ fun LikesTab() {
                 Text("Мне нравится", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                 Text("${likes.size} треков", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            SaveListButton(likes, playlistTitle = "Мне нравится")
             IconButton(onClick = Playback::loadLikes, enabled = !loading) { Icon(Icons.Rounded.Refresh, "Обновить") }
             FilledTonalButton(onClick = { Playback.playLikes(0, shuffled = true) }, enabled = likes.isNotEmpty()) {
                 Icon(Icons.Rounded.Shuffle, null, Modifier.size(18.dp))
@@ -1022,22 +1023,23 @@ fun SettingsTab() {
 
         Text("Сохранение в «Музыку»", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Text(
-            "Формат файлов для «Сохранить в «Музыку»» в меню трека, альбома и плейлиста. Файлы с названием, исполнителем, альбомом и обложкой попадают в папку «Музыка/${Saver.FOLDER}» — их видят другие плееры и проводник.",
+            "«Сохранить в «Музыку»» в меню трека, альбома и плейлиста кладёт файлы с названием, исполнителем, альбомом и обложкой в папку «Музыка/${Saver.FOLDER}» — их видят другие плееры и проводник. Ничего не перекодируется.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        var saveFlac by remember { mutableStateOf(Prefs.saveFlac) }
-        RadioRow("MP3 — 320 кбит/с (~8 МБ на трек)", !saveFlac) { saveFlac = false; Prefs.saveFlac = false }
-        RadioRow("FLAC — без потерь (~30 МБ на трек; если нет — MP3)", saveFlac) { saveFlac = true; Prefs.saveFlac = true }
+        var saveFormat by remember { mutableStateOf(Prefs.saveFormat) }
+        SaveFormat.entries.forEach { f ->
+            RadioRow(f.label, saveFormat == f) { saveFormat = f; Prefs.saveFormat = f }
+        }
         Spacer(Modifier.height(8.dp))
         var saveAll by remember { mutableStateOf(Prefs.saveAll) }
         val savedSet by Saver.savedIds.collectAsState()
         val dlForSave = remember(downloadedForSave(), savedSet) { Playback.downloadedTracks() }
-        val perTrack = if (saveFlac) 30L else 8L
+        val perTrack = if (saveFormat == SaveFormat.MP3) 8L else 30L
         SwitchRow(
             "Сохранять всё скачанное",
             "Лайки, альбомы и плейлисты, скачанные в приложение, появляются файлами в «Музыка/${Saver.FOLDER}» — и новые тоже. Только по Wi‑Fi. Занимает место ещё раз: " +
-                "${dlForSave.size} треков ≈ ${fmtSize(dlForSave.size * perTrack * 1024 * 1024)}.",
+                "${dlForSave.size} треков — до ${fmtSize(dlForSave.size * perTrack * 1024 * 1024)}.",
             saveAll,
         ) { saveAll = it; Prefs.saveAll = it; if (it) Saver.autoSync() }
         if (saveAll) {

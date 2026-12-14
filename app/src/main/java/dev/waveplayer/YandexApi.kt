@@ -209,6 +209,27 @@ class YandexApi(private val token: () -> String?) {
         return ids.chunked(200).flatMap(::tracks)
     }
 
+    /** Создаёт свой плейлист (приватный — его видите только вы). */
+    fun createPlaylist(uid: Long, title: String): PlaylistRef {
+        val r = postForm("/users/$uid/playlists/create", mapOf("title" to title, "visibility" to "private"))
+            .getJSONObject("result")
+        return parsePlaylist(r) ?: throw ApiException(500, "Не удалось создать плейлист")
+    }
+
+    /** Добавляет треки в начало своего плейлиста одним запросом (в том же порядке). */
+    fun addTracksToPlaylist(uid: Long, kind: Long, list: List<Track>) {
+        if (list.isEmpty()) return
+        val rev = get("/users/$uid/playlists/$kind").getJSONObject("result").optInt("revision")
+        val arr = org.json.JSONArray()
+        list.forEach { t -> arr.put(JSONObject().put("id", t.id).also { j -> t.albumId?.let { j.put("albumId", it) } }) }
+        val diff = org.json.JSONArray().put(JSONObject().put("op", "insert").put("at", 0).put("tracks", arr))
+        postForm("/users/$uid/playlists/$kind/change-relative", mapOf("diff" to diff.toString(), "revision" to rev.toString()))
+    }
+
+    fun deletePlaylist(uid: Long, kind: Long) {
+        call(request("$BASE/users/$uid/playlists/$kind/delete").post(FormBody.Builder().build()).build())
+    }
+
     /** Добавляет трек в начало своего плейлиста. Ревизию берём свежую, чтобы не было конфликта. */
     fun addToPlaylist(uid: Long, kind: Long, t: Track) {
         val rev = get("/users/$uid/playlists/$kind").getJSONObject("result").optInt("revision")
@@ -316,17 +337,17 @@ class YandexApi(private val token: () -> String?) {
     }
 
     /**
-     * Ссылка на файл для сохранения в память телефона и его кодек: «flac», «flac-mp4»
-     * (FLAC в контейнере MP4 — так Яндекс отдаёт почти весь lossless) или «mp3».
-     * Если FLAC у трека нет — берётся MP3.
+     * Ссылка на файл для сохранения в память телефона и его кодек. С [flac] — «flac» / «flac-mp4»
+     * (FLAC в контейнере MP4 — так Яндекс отдаёт почти весь lossless), а если FLAC у трека нет —
+     * «mp3». Без [flac] — сразу MP3 (обычно 320 кбит/с). Ничего не перекодируется.
      */
     fun fileUrl(trackId: String, flac: Boolean): Pair<String, String> {
         if (flac) {
             runCatching { fileInfo(trackId, listOf("flac", "flac-mp4", "mp3")) }
-                .onFailure { android.util.Log.w("Saver", "FLAC недоступен для $trackId", it) }
+                .onFailure { android.util.Log.w("Saver", "get-file-info не ответил для $trackId", it) }
                 .getOrNull()?.let { (url, codec) ->
-                if (codec == "flac" || codec == "flac-mp4" || codec == "mp3") return url to codec
-            }
+                    if (codec == "flac" || codec == "flac-mp4" || codec == "mp3") return url to codec
+                }
         }
         return mp3Url(trackId) to "mp3"
     }
