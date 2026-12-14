@@ -68,6 +68,14 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -142,6 +150,10 @@ fun TrackMenuSheet(onNavigate: () -> Unit) {
                     MenuItem(Icons.Rounded.Delete, "Удалить с телефона") { Playback.removeDownloads(listOf(t)); close() }
                 t.id in downloaded -> MenuItem(Icons.Rounded.DownloadDone, "Скачан (из «Мне нравится»)") { close() }
                 else -> MenuItem(Icons.Rounded.Download, "Скачать") { Playback.downloadTracks(listOf(t)); close() }
+            }
+            val saveFiles = rememberSaveFiles()
+            MenuItem(Icons.Rounded.Save, "Сохранить в «Музыку» (${if (Prefs.saveFlac) "FLAC" else "MP3"})") {
+                saveFiles(listOf(t)); close()
             }
             t.albumId?.let { album ->
                 MenuItem(Icons.Rounded.Album, "К альбому") {
@@ -361,6 +373,68 @@ fun DownloadListButton(list: List<Track>) {
             }
             else -> Icon(Icons.Rounded.Download, "Скачать")
         }
+    }
+}
+
+// ---------------- Сохранение в «Музыку» ----------------
+
+/** Сохранить треки файлами в «Музыка/Волна»; на Android 8–9 сначала спросит доступ к памяти. */
+@Composable
+fun rememberSaveFiles(): (List<Track>) -> Unit {
+    val ctx = LocalContext.current
+    var pending by remember { mutableStateOf<List<Track>?>(null) }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        pending?.let { if (ok) Saver.save(it) else Playback.messages.tryEmit("Без доступа к памяти сохранить не получится") }
+        pending = null
+    }
+    return { list ->
+        if (Build.VERSION.SDK_INT < 29 &&
+            ctx.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pending = list
+            ask.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else Saver.save(list)
+    }
+}
+
+/** Кнопка «Сохранить в Музыку» для альбома или плейлиста. */
+@Composable
+fun SaveListButton(list: List<Track>) {
+    val avail = list.filter { it.available }
+    if (avail.isEmpty()) return
+    val progress by Saver.progress.collectAsState()
+    val saveFiles = rememberSaveFiles()
+    var confirm by remember { mutableStateOf(false) }
+    IconButton(onClick = { confirm = true }) {
+        val p = progress
+        if (p != null) Box(contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(progress = { p.first / p.second.coerceAtLeast(1).toFloat() }, modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
+        } else Icon(Icons.Rounded.Save, "Сохранить в «Музыку»")
+    }
+    if (confirm) {
+        val flac = Prefs.saveFlac
+        AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text("Сохранить в «Музыку»?") },
+            text = {
+                Text(
+                    "${avail.size} ${plural(avail.size, "трек", "трека", "треков")} в папку «Музыка/${Saver.FOLDER}» в формате " +
+                        (if (flac) "FLAC (около 30 МБ на трек; если FLAC нет — MP3)" else "MP3 320 кбит/с (около 8 МБ на трек)") +
+                        ", всего примерно ${fmtSize(avail.size * (if (flac) 30L else 8L) * 1024 * 1024)}. Формат меняется в настройках.",
+                )
+            },
+            confirmButton = { TextButton(onClick = { confirm = false; saveFiles(avail) }) { Text("Сохранить") } },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Отмена") } },
+        )
+    }
+}
+
+private fun plural(n: Int, one: String, few: String, many: String): String {
+    val m10 = n % 10; val m100 = n % 100
+    return when {
+        m10 == 1 && m100 != 11 -> one
+        m10 in 2..4 && m100 !in 12..14 -> few
+        else -> many
     }
 }
 

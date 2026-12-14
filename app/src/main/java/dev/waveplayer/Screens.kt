@@ -509,7 +509,7 @@ fun ArtistScreen(s: Screen.ArtistS) {
 fun AlbumScreen(s: Screen.AlbumS) {
     val (data, err, retry) = rememberLoad(s) { Playback.api.album(s.id) }
     Column(Modifier.fillMaxSize()) {
-        TopBar(data?.first?.title ?: s.title) { data?.second?.let { DownloadListButton(it) } }
+        TopBar(data?.first?.title ?: s.title) { data?.second?.let { SaveListButton(it); DownloadListButton(it) } }
         if (data == null) { Loading(err, retry); return@Column }
         val (album, tracks) = data
         LazyColumn(Modifier.fillMaxSize()) {
@@ -525,7 +525,7 @@ fun AlbumScreen(s: Screen.AlbumS) {
 fun PlaylistScreen(p: PlaylistRef) {
     val (tracks, err, retry) = rememberLoad(p) { Playback.api.playlistTracks(p.uid, p.kind) }
     Column(Modifier.fillMaxSize()) {
-        TopBar(p.title) { tracks?.let { DownloadListButton(it) } }
+        TopBar(p.title) { tracks?.let { SaveListButton(it); DownloadListButton(it) } }
         if (tracks == null) { Loading(err, retry); return@Column }
         LazyColumn(Modifier.fillMaxSize()) {
             item { Header(p.coverUrl, p.title, p.subtitle.ifEmpty { "${tracks.size} треков" }) }

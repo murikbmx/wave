@@ -45,6 +45,16 @@ object Prefs {
         get() = sp.getBoolean("downloadLikes", true)
         set(v) = sp.edit().putBoolean("downloadLikes", v).apply()
 
+    /** Формат файлов при сохранении в «Музыку»: FLAC (без потерь) или MP3. */
+    var saveFlac: Boolean
+        get() = sp.getBoolean("saveFlac", false)
+        set(v) = sp.edit().putBoolean("saveFlac", v).apply()
+
+    /** Всё скачанное (лайки, альбомы, плейлисты) сохранять ещё и файлами в «Музыку». */
+    var saveAll: Boolean
+        get() = sp.getBoolean("saveAll", false)
+        set(v) = sp.edit().putBoolean("saveAll", v).apply()
+
     /** Показывать текст песни в плеере. */
     var lyrics: Boolean
         get() = sp.getBoolean("lyrics", true)

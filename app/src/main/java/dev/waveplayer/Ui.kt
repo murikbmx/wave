@@ -94,6 +94,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
@@ -149,6 +153,7 @@ import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Lyrics
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -595,42 +600,74 @@ fun SeekHoldButton(icon: ImageVector, desc: String, forward: Boolean, size: Dp =
     }
 }
 
-/** Свайп влево — следующий трек, вправо — предыдущий. Содержимое тянется за пальцем. */
+/**
+ * Свайп влево — следующий трек, вправо — предыдущий. Содержимое тянется за пальцем,
+ * уезжает за край, а новый трек плавно въезжает с противоположной стороны.
+ */
 @Composable
 fun Modifier.swipeTracks(key: Any): Modifier {
-    val offset = remember(key) { Animatable(0f) }
+    val offset = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
+    // Куда уехал старый трек: -1 влево (следующий), +1 вправо (предыдущий), 0 — свайпа не было.
+    var pending by remember { mutableIntStateOf(0) }
+    var width by remember { mutableFloatStateOf(1f) }
+    var leaving by remember { mutableStateOf<Job?>(null) }
+
+    LaunchedEffect(key) {
+        val dir = pending
+        if (dir != 0) {
+            pending = 0
+            leaving?.join() // дать старой обложке доехать до края
+            offset.snapTo(-dir * width * 0.6f)
+            offset.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow))
+        } else if (offset.value != 0f && !offset.isRunning) {
+            offset.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+        }
+    }
+
+    fun leave(dir: Int, switch: () -> Unit) = scope.launch {
+        pending = dir
+        // Переключаем сразу: трек грузится, пока старая обложка уезжает — без пустой паузы.
+        leaving = launch { offset.animateTo(dir * width, tween(200, easing = FastOutLinearInEasing)) }
+        switch()
+        leaving?.join()
+        // Трек так и не сменился (например, волна не догрузилась) — вернуть на место.
+        delay(1500)
+        if (pending == dir) {
+            pending = 0
+            offset.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+        }
+    }
+
     return this
-        .pointerInput(key) {
+        .pointerInput(Unit) {
+            width = size.width.toFloat()
             val threshold = size.width * 0.25f
             detectHorizontalDragGestures(
                 onDragEnd = {
                     val x = offset.value
-                    scope.launch {
-                        when {
-                            x < -threshold -> {
-                                offset.animateTo(-size.width.toFloat(), tween(150)); Playback.next()
-                                // если трек так и не сменился (например, волна не догрузилась) — вернуть обложку
-                                delay(1500); offset.animateTo(0f)
-                            }
-                            x > threshold -> {
-                                if (Playback.prevTrack()) {
-                                    offset.animateTo(size.width.toFloat(), tween(150))
-                                    delay(1500); offset.animateTo(0f)
-                                } else offset.animateTo(0f)
-                            }
-                            else -> offset.animateTo(0f)
+                    when {
+                        x < -threshold -> leave(-1) { Playback.next() }
+                        x > threshold && Playback.player.hasPreviousMediaItem() -> leave(1) { Playback.prevTrack() }
+                        else -> scope.launch {
+                            if (x > threshold) Playback.player.seekTo(0)
+                            offset.animateTo(0f, spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium))
                         }
                     }
                 },
-                onDragCancel = { scope.launch { offset.animateTo(0f) } },
+                onDragCancel = { scope.launch { offset.animateTo(0f, spring(stiffness = Spring.StiffnessMedium)) } },
             ) { change, dx ->
                 change.consume()
                 scope.launch { offset.snapTo(offset.value + dx) }
             }
         }
-        .offset { IntOffset(offset.value.roundToInt(), 0) }
-        .graphicsLayer { alpha = 1f - (abs(offset.value) / size.width.coerceAtLeast(1f)).coerceIn(0f, 0.7f) }
+        .graphicsLayer {
+            translationX = offset.value
+            val f = (abs(offset.value) / size.width.coerceAtLeast(1f)).coerceIn(0f, 1f)
+            alpha = 1f - f * 0.6f
+            scaleX = 1f - f * 0.08f
+            scaleY = scaleX
+        }
 }
 
 @Composable
@@ -983,6 +1020,37 @@ fun SettingsTab() {
 
         HorizontalDivider(Modifier.padding(vertical = 16.dp))
 
+        Text("Сохранение в «Музыку»", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text(
+            "Формат файлов для «Сохранить в «Музыку»» в меню трека, альбома и плейлиста. Файлы с названием, исполнителем, альбомом и обложкой попадают в папку «Музыка/${Saver.FOLDER}» — их видят другие плееры и проводник.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        var saveFlac by remember { mutableStateOf(Prefs.saveFlac) }
+        RadioRow("MP3 — 320 кбит/с (~8 МБ на трек)", !saveFlac) { saveFlac = false; Prefs.saveFlac = false }
+        RadioRow("FLAC — без потерь (~30 МБ на трек; если нет — MP3)", saveFlac) { saveFlac = true; Prefs.saveFlac = true }
+        Spacer(Modifier.height(8.dp))
+        var saveAll by remember { mutableStateOf(Prefs.saveAll) }
+        val savedSet by Saver.savedIds.collectAsState()
+        val dlForSave = remember(downloadedForSave(), savedSet) { Playback.downloadedTracks() }
+        val perTrack = if (saveFlac) 30L else 8L
+        SwitchRow(
+            "Сохранять всё скачанное",
+            "Лайки, альбомы и плейлисты, скачанные в приложение, появляются файлами в «Музыка/${Saver.FOLDER}» — и новые тоже. Только по Wi‑Fi. Занимает место ещё раз: " +
+                "${dlForSave.size} треков ≈ ${fmtSize(dlForSave.size * perTrack * 1024 * 1024)}.",
+            saveAll,
+        ) { saveAll = it; Prefs.saveAll = it; if (it) Saver.autoSync() }
+        if (saveAll) {
+            val done = dlForSave.count { it.id in savedSet }
+            Text(
+                "В «Музыке» $done из ${dlForSave.size}" + if (!Prefs.unmetered && done < dlForSave.size) " · ждёт Wi‑Fi" else "",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+
+        HorizontalDivider(Modifier.padding(vertical = 16.dp))
+
         Text("Звук", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         var normalize by remember { mutableStateOf(Prefs.normalize) }
         SwitchRow(
@@ -1127,6 +1195,9 @@ fun SettingsTab() {
         TextButton(onClick = Playback::logout) { Text("Выйти из аккаунта", color = LikeRed) }
     }
 }
+
+@Composable
+private fun downloadedForSave(): Set<String> = Playback.downloadedIds.collectAsState().value
 
 @Composable
 fun SwitchRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {

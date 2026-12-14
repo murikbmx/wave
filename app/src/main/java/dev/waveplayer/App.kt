@@ -7,5 +7,6 @@ class App : Application() {
         super.onCreate()
         Prefs.init(this)
         Playback.init(this)
+        Saver.init(this)
     }
 }

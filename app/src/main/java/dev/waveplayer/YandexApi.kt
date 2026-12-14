@@ -281,9 +281,12 @@ class YandexApi(private val token: () -> String?) {
      * Ссылка через /get-file-info (как в десктопном клиенте). Сервер сам отдаёт лучший
      * доступный кодек: FLAC, если у трека есть lossless, иначе AAC/MP3.
      */
-    private fun losslessUrl(trackId: String): String {
+    private fun losslessUrl(trackId: String): String =
+        fileInfo(trackId, listOf("flac", "flac-mp4", "aac-mp4", "he-aac-mp4", "aac", "he-aac", "mp3")).first
+
+    /** Ссылка и кодек из /get-file-info: сервер берёт первый подходящий из [codecs]. */
+    private fun fileInfo(trackId: String, codecs: List<String>): Pair<String, String> {
         val ts = System.currentTimeMillis() / 1000
-        val codecs = listOf("flac", "flac-mp4", "aac-mp4", "he-aac-mp4", "aac", "he-aac", "mp3")
         val transport = "raw"
         val msg = "$ts$trackId" + "lossless" + codecs.joinToString("") + transport
         val mac = Mac.getInstance("HmacSHA256").apply {
@@ -295,7 +298,54 @@ class YandexApi(private val token: () -> String?) {
         val req = request(url).header("X-Yandex-Music-Client", DESKTOP_CLIENT).get().build()
         val info = JSONObject(call(req)).getJSONObject("result").getJSONObject("downloadInfo")
         if (info.str("transport") != "raw") throw ApiException(500, "Неподдерживаемый формат")
-        return info.str("url").ifEmpty { throw ApiException(404, "Нет ссылки") }
+        return info.str("url").ifEmpty { throw ApiException(404, "Нет ссылки") } to info.str("codec")
+    }
+
+    /** MP3 с наибольшим битрейтом (обычно 320 кбит/с) через /download-info. */
+    private fun mp3Url(trackId: String): String {
+        val arr = get("/tracks/$trackId/download-info").getJSONArray("result")
+        val opts = (0 until arr.length()).map { arr.getJSONObject(it) }
+            .filter { it.str("codec") == "mp3" && it.str("downloadInfoUrl").isNotEmpty() }
+        val best = (opts.filter { !it.optBoolean("preview") }.ifEmpty { opts })
+            .maxByOrNull { it.optInt("bitrateInKbps") } ?: throw ApiException(404, "Нет MP3 для этого трека")
+        val xml = call(request(best.str("downloadInfoUrl")).get().build())
+        fun tag(n: String) = Regex("<$n>(.*?)</$n>").find(xml)?.groupValues?.get(1)
+            ?: throw ApiException(500, "Не удалось получить ссылку на трек")
+        val path = tag("path")
+        return "https://${tag("host")}/get-mp3/${md5(SIGN_SALT + path.substring(1) + tag("s"))}/${tag("ts")}$path"
+    }
+
+    /**
+     * Ссылка на файл для сохранения в память телефона и его кодек: «flac», «flac-mp4»
+     * (FLAC в контейнере MP4 — так Яндекс отдаёт почти весь lossless) или «mp3».
+     * Если FLAC у трека нет — берётся MP3.
+     */
+    fun fileUrl(trackId: String, flac: Boolean): Pair<String, String> {
+        if (flac) {
+            runCatching { fileInfo(trackId, listOf("flac", "flac-mp4", "mp3")) }
+                .onFailure { android.util.Log.w("Saver", "FLAC недоступен для $trackId", it) }
+                .getOrNull()?.let { (url, codec) ->
+                if (codec == "flac" || codec == "flac-mp4" || codec == "mp3") return url to codec
+            }
+        }
+        return mp3Url(trackId) to "mp3"
+    }
+
+    /** Сведения для тегов файла: альбом, год, номер трека, жанр, большая обложка. */
+    data class FileMeta(val album: String?, val year: Int?, val trackNo: Int?, val genre: String?, val coverUrl: String?)
+
+    fun fileMeta(trackId: String): FileMeta {
+        val o = postForm("/tracks", mapOf("track-ids" to trackId, "with-positions" to "true"))
+            .getJSONArray("result").getJSONObject(0)
+        val al = o.optJSONArray("albums")?.optJSONObject(0)
+        val coverRaw = o.str("coverUri").ifEmpty { al?.str("coverUri").orEmpty() }
+        return FileMeta(
+            album = al?.str("title")?.ifEmpty { null },
+            year = al?.optInt("year")?.takeIf { it > 0 },
+            trackNo = al?.optJSONObject("trackPosition")?.optInt("index")?.takeIf { it > 0 },
+            genre = al?.str("genre")?.ifEmpty { null },
+            coverUrl = coverRaw.ifEmpty { null }?.let { "https://" + it.replace("%%", "1000x1000") },
+        )
     }
 
     companion object {
