@@ -416,6 +416,9 @@ object Playback {
         }
     }
 
+    /** Волна сейчас загружает старт или очередную порцию треков. */
+    val waveBusy: Boolean get() = waveLoading.value || moreJob?.isActive == true
+
     private fun loadMoreWave(queue: String?) {
         if (moreJob?.isActive == true) return
         moreJob = scope.launch {
@@ -427,8 +430,11 @@ object Playback {
                 val existing = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }.toSet()
                 val fresh = batch.tracks.filter { it.available && it.id !in existing }
                 player.addMediaItems(fresh.map(::toItem))
+                if (advanceAfterLoad && player.hasNextMediaItem()) player.seekToNextMediaItem()
             } catch (e: Exception) {
                 messages.emit(errText(e))
+            } finally {
+                advanceAfterLoad = false
             }
         }
     }
@@ -704,6 +710,19 @@ object Playback {
         return out
     }
 
+    /** Соседи текущего трека в порядке игры: два следующих и предыдущий. */
+    fun neighbors(): List<Track> {
+        val tl = player.currentTimeline
+        if (tl.isEmpty) return emptyList()
+        val cur = player.currentMediaItemIndex
+        val sh = player.shuffleModeEnabled
+        val out = ArrayList<Int>()
+        var i = tl.getNextWindowIndex(cur, Player.REPEAT_MODE_OFF, sh)
+        if (i != C.INDEX_UNSET) { out += i; tl.getNextWindowIndex(i, Player.REPEAT_MODE_OFF, sh).takeIf { it != C.INDEX_UNSET }?.let { out += it } }
+        tl.getPreviousWindowIndex(cur, Player.REPEAT_MODE_OFF, sh).takeIf { it != C.INDEX_UNSET }?.let { out += it }
+        return out.mapNotNull { known[player.getMediaItemAt(it).mediaId] }
+    }
+
     /** Полный порядок воспроизведения (индексы элементов). */
     private fun playOrder(): MutableList<Int> {
         val tl = player.currentTimeline
@@ -930,9 +949,12 @@ object Playback {
         player.play()
     }
 
+    /** Попросили следующий трек, а волна ещё догружается — переключить сразу после загрузки. */
+    @Volatile private var advanceAfterLoad = false
+
     fun next() {
         if (player.hasNextMediaItem()) player.seekToNextMediaItem()
-        else if (source.value == Source.WAVE) loadMoreWave(current.value?.key)
+        else if (source.value == Source.WAVE) { advanceAfterLoad = true; loadMoreWave(current.value?.key) }
     }
 
     fun prev() {

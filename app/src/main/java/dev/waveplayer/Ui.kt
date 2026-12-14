@@ -342,6 +342,7 @@ fun MainScreen(snackbar: SnackbarHostState) {
     val playing by Playback.isPlaying.collectAsState()
     LaunchedEffect(Unit) { Accent.enabled = Prefs.coverColors }
     CoverAccentEffect(current?.coverUrl)
+    PrefetchNeighbors(current?.id)
     // Пока играет музыка, фон главного экрана — размытая обложка; на паузе плавно гаснет.
     val bgAlpha by animateFloatAsState(if (playing) 1f else 0f, tween(600), label = "bg")
 
@@ -442,12 +443,15 @@ fun Readable(content: @Composable () -> Unit) {
 fun BlurredCover(url: String?, dim: List<Float>, alpha: Float = 1f) {
     if (url == null || alpha <= 0f) return
     Box(Modifier.fillMaxSize().graphicsLayer { this.alpha = alpha }) {
-        AsyncImage(
-            model = url,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = 1.3f; scaleY = 1.3f }.blur(80.dp),
-        )
+        // При смене трека фон плавно перетекает в новый, а не меняется рывком.
+        androidx.compose.animation.Crossfade(url, animationSpec = tween(450), label = "bg") { u ->
+            AsyncImage(
+                model = u,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = 1.3f; scaleY = 1.3f }.blur(80.dp),
+            )
+        }
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(dim.map { Color.Black.copy(alpha = it) })))
     }
 }
@@ -600,6 +604,36 @@ fun SeekHoldButton(icon: ImageVector, desc: String, forward: Boolean, size: Dp =
     }
 }
 
+/** Состояние свайпа одной обложки (не влияет на отрисовку, поэтому обычные поля). */
+private class SwipeState {
+    /** Куда уехал старый трек: -1 влево (следующий), +1 вправо (предыдущий), 0 — свайпа не было. */
+    var pending = 0
+    var width = 1f
+    var leaving: Job? = null
+    var fallback: Job? = null
+}
+
+/**
+ * Заранее грузит в память обложки (и портреты артистов) соседних треков очереди —
+ * чтобы при свайпе новая обложка появлялась сразу, без пустой заглушки.
+ */
+@Composable
+fun PrefetchNeighbors(currentId: String?) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val version by Playback.queueVersion.collectAsState()
+    LaunchedEffect(currentId, version) {
+        if (currentId == null) return@LaunchedEffect
+        val loader = coil3.SingletonImageLoader.get(ctx)
+        Playback.neighbors().forEach { t ->
+            listOfNotNull(
+                t.coverUrl,
+                t.artistCutoutUrl,
+                t.artistList.firstOrNull()?.coverUrl?.replace("400x400", "800x800"),
+            ).forEach { url -> loader.enqueue(coil3.request.ImageRequest.Builder(ctx).data(url).build()) }
+        }
+    }
+}
+
 /**
  * Свайп влево — следующий трек, вправо — предыдущий. Содержимое тянется за пальцем,
  * уезжает за край, а новый трек плавно въезжает с противоположной стороны.
@@ -608,40 +642,48 @@ fun SeekHoldButton(icon: ImageVector, desc: String, forward: Boolean, size: Dp =
 fun Modifier.swipeTracks(key: Any): Modifier {
     val offset = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
-    // Куда уехал старый трек: -1 влево (следующий), +1 вправо (предыдущий), 0 — свайпа не было.
-    var pending by remember { mutableIntStateOf(0) }
-    var width by remember { mutableFloatStateOf(1f) }
-    var leaving by remember { mutableStateOf<Job?>(null) }
+    val st = remember { SwipeState() }
 
     LaunchedEffect(key) {
-        val dir = pending
+        // Трек сменился — проверка «не сменился ли» от прошлого свайпа больше не нужна.
+        st.fallback?.cancel()
+        val dir = st.pending
+        st.pending = 0
         if (dir != 0) {
-            pending = 0
-            leaving?.join() // дать старой обложке доехать до края
-            offset.snapTo(-dir * width * 0.6f)
+            st.leaving?.join() // дать старой обложке доехать до края
+            // Новая обложка въезжает с противоположной стороны: листали влево — справа, и наоборот.
+            offset.snapTo(-dir * st.width * 0.45f)
             offset.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow))
-        } else if (offset.value != 0f && !offset.isRunning) {
+        } else if (offset.value != 0f) {
             offset.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
         }
     }
 
     fun leave(dir: Int, switch: () -> Unit) = scope.launch {
-        pending = dir
-        // Переключаем сразу: трек грузится, пока старая обложка уезжает — без пустой паузы.
-        leaving = launch { offset.animateTo(dir * width, tween(200, easing = FastOutLinearInEasing)) }
+        st.fallback?.cancel()
+        st.pending = dir
+        // Сначала старая обложка уезжает целиком, и только потом меняем трек — иначе новая
+        // подменит её на полпути. Обложки соседей заранее в памяти (PrefetchNeighbors), так что пауз нет.
+        val exit = launch { offset.animateTo(dir * st.width, tween(160, easing = FastOutLinearInEasing)) }
+        st.leaving = exit
+        exit.join()
         switch()
-        leaving?.join()
-        // Трек так и не сменился (например, волна не догрузилась) — вернуть на место.
-        delay(1500)
-        if (pending == dir) {
-            pending = 0
-            offset.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+        // Трек так и не сменился — вернуть обложку. Пока волна догружает треки, ждём.
+        st.fallback = scope.launch {
+            delay(400)
+            var waited = 0
+            while (Playback.waveBusy && waited < 10_000) { delay(100); waited += 100 }
+            delay(1200)
+            if (st.pending == dir) {
+                st.pending = 0
+                offset.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+            }
         }
     }
 
     return this
         .pointerInput(Unit) {
-            width = size.width.toFloat()
+            st.width = size.width.toFloat()
             val threshold = size.width * 0.25f
             detectHorizontalDragGestures(
                 onDragEnd = {
