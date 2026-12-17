@@ -98,6 +98,11 @@ object Prefs {
         get() = sp.getLong("lastUpdateCheck", 0L)
         set(v) = sp.edit().putLong("lastUpdateCheck", v).apply()
 
+    /** Визуальный эквалайзер в плеере. */
+    var visualizer: Boolean
+        get() = sp.getBoolean("visualizer", true)
+        set(v) = sp.edit().putBoolean("visualizer", v).apply()
+
     /** Выравнивать громкость треков. */
     var normalize: Boolean
         get() = sp.getBoolean("normalize", true)

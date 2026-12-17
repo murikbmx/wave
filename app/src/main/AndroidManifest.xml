@@ -8,6 +8,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Визуальный эквалайзер: системный Visualizer отдаёт спектр только с этим разрешением.
+         Звук с микрофона приложение не записывает. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- Сохранение в «Музыку» на Android 8–9; с Android 10 разрешение не нужно. -->
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"

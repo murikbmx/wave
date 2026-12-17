@@ -71,6 +71,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -132,6 +134,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.VerticalDivider
@@ -731,14 +734,11 @@ fun MiniPlayer(t: Track, onClick: () -> Unit) {
                     )
                 }
                 }
-                // Тот же порядок, что в полноэкранном плеере.
-                DislikeButton(t)
                 SeekHoldButton(Icons.Rounded.SkipPrevious, "Назад", forward = false)
                 IconButton(onClick = Playback::togglePlay) {
                     Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Пауза")
                 }
                 SeekHoldButton(Icons.Rounded.SkipNext, "Дальше", forward = true)
-                LikeButton(t)
             }
         }
     }
@@ -1139,6 +1139,12 @@ fun SettingsTab() {
             coverColors,
         ) { coverColors = it; Prefs.coverColors = it; Accent.enabled = it }
 
+        SwitchRow(
+            "Визуальный эквалайзер",
+            "Полосы спектра под кнопками в плеере. Системе для этого нужно разрешение «Микрофон» — звук с микрофона не записывается",
+            VisualizerPref.on.value,
+        ) { VisualizerPref.on.value = it; Prefs.visualizer = it }
+
         var lyrics by remember { mutableStateOf(Prefs.lyrics) }
         SwitchRow(
             "Текст песен",
@@ -1419,7 +1425,17 @@ fun FullPlayer(t: Track, sheet: PlayerSheet) {
                 Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
                     header()
                     art(Modifier.fillMaxWidth().weight(1f).padding(vertical = 12.dp))
-                    Column(Modifier.widthIn(max = 640.dp)) { controls() }
+                    Box(Modifier.widthIn(max = 640.dp)) {
+                        // Эквалайзер за кнопками: снизу до верха названия трека, не выше.
+                        if (VisualizerPref.on.value) SpectrumBars(
+                            playing,
+                            // На всю ширину экрана, за пределами отступов плеера.
+                            Modifier.matchParentSize()
+                                .wrapContentWidth(unbounded = true)
+                                .requiredWidth(androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp),
+                        )
+                        Column { controls() }
+                    }
                     Spacer(Modifier.height(8.dp))
                 }
             }
@@ -1428,4 +1444,95 @@ fun FullPlayer(t: Track, sheet: PlayerSheet) {
     if (showSleep) SleepTimerSheet { showSleep = false }
     if (showQueue) QueueSheet { showQueue = false }
     ArtistPicker(pickArtist) { pickArtist = null; if (Nav.stack.isNotEmpty()) sheet.close() }
+}
+
+/** Включён ли визуальный эквалайзер (переключатель в настройках). */
+object VisualizerPref {
+    val on = mutableStateOf(Prefs.visualizer)
+}
+
+/**
+ * Полосы спектра того, что играет, — как визуализатор экрана блокировки LineageOS:
+ * широкие полупрозрачные столбики, высота в дБ, каждый за 128 мс доезжает до нового уровня.
+ */
+@Composable
+fun SpectrumBars(playing: Boolean, modifier: Modifier) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val permission = android.Manifest.permission.RECORD_AUDIO
+    var granted by remember {
+        mutableStateOf(context.checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED)
+    }
+    val ask = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { ok ->
+        granted = ok
+        if (!ok) {
+            VisualizerPref.on.value = false
+            Prefs.visualizer = false
+            Playback.messages.tryEmit("Эквалайзер выключен: без разрешения система не отдаёт спектр звука. Включить можно в настройках")
+        }
+    }
+    LaunchedEffect(Unit) { if (!granted) ask.launch(permission) }
+    if (!granted) return
+
+    val n = Spectrum.BARS
+    val from = remember { FloatArray(n) }
+    val to = remember { FloatArray(n) }
+    val value = remember { FloatArray(n) }
+    val startNs = remember { LongArray(n) }
+    var tick by remember { mutableStateOf(0L) }
+    val isPlaying by rememberUpdatedState(playing)
+    val session by Playback.audioSession.collectAsState()
+
+    DisposableEffect(session) {
+        Spectrum.onData = { db ->
+            val now = System.nanoTime()
+            for (i in 0 until n) {
+                from[i] = value[i]
+                to[i] = if (isPlaying) db[i] else 0f
+                startNs[i] = now
+            }
+        }
+        Spectrum.start(session)
+        onDispose {
+            Spectrum.onData = null
+            Spectrum.stop()
+        }
+    }
+    LaunchedEffect(Unit) {
+        while (true) {
+            androidx.compose.runtime.withFrameNanos { frame ->
+                val now = System.nanoTime()
+                for (i in 0 until n) {
+                    if (!isPlaying && to[i] != 0f) { from[i] = value[i]; to[i] = 0f; startNs[i] = now }
+                    val t = ((now - startNs[i]) / 128e6f).coerceIn(0f, 1f)
+                    // Как у ValueAnimator по умолчанию: ускорение, потом замедление.
+                    val k = (kotlin.math.cos((t + 1) * Math.PI) / 2 + 0.5).toFloat()
+                    value[i] = from[i] + (to[i] - from[i]) * k
+                }
+                tick = frame
+            }
+        }
+    }
+
+    val color = MaterialTheme.colorScheme.primary.copy(alpha = 140 / 255f)
+    androidx.compose.foundation.Canvas(modifier) {
+        if (tick < 0) return@Canvas // читаем tick, чтобы перерисовываться каждый кадр
+        var barUnit = size.width / n
+        val barWidth = barUnit * 8f / 9f
+        barUnit = barWidth + (barUnit - barWidth) * n / (n - 1f)
+        // 16 px на дБ при xxhdpi, как в оригинальном визуализаторе CyanogenMod.
+        val dbHeight = 16f / 3f * density
+        for (i in 0 until n) {
+            val h = (value[i] * dbHeight).coerceIn(0f, size.height)
+            if (h < 0.5f) continue
+            val x = i * barUnit + barWidth / 2
+            drawLine(
+                color,
+                start = androidx.compose.ui.geometry.Offset(x, size.height),
+                end = androidx.compose.ui.geometry.Offset(x, size.height - h),
+                strokeWidth = barWidth,
+            )
+        }
+    }
 }

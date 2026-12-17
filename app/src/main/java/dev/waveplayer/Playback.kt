@@ -82,6 +82,8 @@ object Playback {
     /** Вручную скачанные треки (альбомы, плейлисты, отдельные треки) с их данными. */
     val pinned = MutableStateFlow<Map<String, Track>>(emptyMap())
     val current = MutableStateFlow<Track?>(null)
+    /** Звуковая сессия плеера — к ней цепляется визуальный эквалайзер. */
+    val audioSession = MutableStateFlow(0)
     val isPlaying = MutableStateFlow(false)
     val isBuffering = MutableStateFlow(false)
     val shuffle = MutableStateFlow(false)
@@ -181,6 +183,7 @@ object Playback {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
         player.addListener(listener)
+        audioSession.value = player.audioSessionId
         attachEnhancer(player.audioSessionId)
 
         historyFile = File(ctx.filesDir, "history.json")
@@ -227,7 +230,10 @@ object Playback {
             isPlaying.value = playing
         }
 
-        override fun onAudioSessionIdChanged(audioSessionId: Int) = attachEnhancer(audioSessionId)
+        override fun onAudioSessionIdChanged(audioSessionId: Int) {
+            audioSession.value = audioSessionId
+            attachEnhancer(audioSessionId)
+        }
 
         override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
             queueVersion.value++
