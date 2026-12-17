@@ -103,6 +103,16 @@ object Prefs {
         get() = sp.getBoolean("normalize", true)
         set(v) = sp.edit().putBoolean("normalize", v).apply()
 
+    /** Настройки «Моей волны»: характер, настроение, язык. */
+    var waveSettings: YandexApi.WaveSettings
+        get() = YandexApi.WaveSettings(
+            sp.getString("waveMood", null) ?: "all",
+            sp.getString("waveDiversity", null) ?: "default",
+            sp.getString("waveLanguage", null) ?: "any",
+        )
+        set(v) = sp.edit().putString("waveMood", v.mood).putString("waveDiversity", v.diversity)
+            .putString("waveLanguage", v.language).apply()
+
     /** Сейчас Wi‑Fi или другая безлимитная сеть. */
     val unmetered: Boolean
         get() = cm.getNetworkCapabilities(cm.activeNetwork)

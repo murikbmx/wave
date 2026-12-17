@@ -14,8 +14,8 @@ android {
         applicationId = "dev.waveplayer"
         minSdk = 26
         targetSdk = 36
-        versionCode = 7
-        versionName = "1.5.1"
+        versionCode = 8
+        versionName = "1.5.2"
     }
     buildTypes {
         release {

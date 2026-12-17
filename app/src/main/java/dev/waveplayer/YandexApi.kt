@@ -92,53 +92,69 @@ class YandexApi(private val token: () -> String?) {
         postForm("/users/$uid/dislikes/tracks/add-multiple", mapOf("track-ids" to trackKey))
     }
 
-    data class WaveBatch(val batchId: String?, val tracks: List<Track>)
+    /** Сервер не знает такую сессию волны (истекла) — нужно начать новую. */
+    class UnknownSessionException : Exception("Сессия волны истекла")
 
-    /** Очередная порция «Моей волны». [queue] — ключ текущего трека, чтобы продолжить поток. */
-    fun waveTracks(queue: String?, station: String = WAVE): WaveBatch {
-        var path = "/rotor/station/$station/tracks?settings2=true"
-        if (queue != null) path += "&queue=" + enc(queue)
-        val r = get(path).getJSONObject("result")
-        val seq = r.getJSONArray("sequence")
-        val list = (0 until seq.length()).mapNotNull { i ->
-            seq.getJSONObject(i).optJSONObject("track")?.let(::parseTrack)
+    data class WaveBatch(val sessionId: String, val batchId: String?, val tracks: List<Track>)
+
+    /**
+     * Начинает сессию волны. [seeds] — станция ("user:onyourwave", "track:…", "artist:…")
+     * и настройки ("settingDiversity:discover"…). [queue] — уже сыгранные треки, чтобы не повторялись.
+     */
+    fun waveStart(seeds: List<String>, queue: List<String> = emptyList()): WaveBatch {
+        val body = JSONObject()
+            .put("seeds", org.json.JSONArray(seeds))
+            .put("includeTracksInResponse", true)
+            .put("includeWaveModel", false)
+            .put("interactive", true)
+        if (queue.isNotEmpty()) body.put("queue", org.json.JSONArray(queue))
+        val root = postJson("/rotor/session/new", body)
+        val r = root.optJSONObject("result") ?: root
+        val id = r.str("radioSessionId")
+        if (id.isEmpty()) throw ApiException(0, "Волна не запустилась")
+        return WaveBatch(id, r.str("batchId").ifEmpty { null }, parseSequence(r))
+    }
+
+    /** Следующая порция треков. [queue] — ключи треков в очереди, последний — тот, после которого продолжать. */
+    fun waveNext(sessionId: String, queue: List<String>): WaveBatch {
+        val root = postJson("/rotor/session/$sessionId/tracks", JSONObject().put("queue", org.json.JSONArray(queue)))
+        val r = root.optJSONObject("result") ?: root
+        if (r.optBoolean("unknownSession") || r.optBoolean("terminated")) throw UnknownSessionException()
+        return WaveBatch(sessionId, r.str("batchId").ifEmpty { null }, parseSequence(r))
+    }
+
+    private fun parseSequence(r: JSONObject): List<Track> {
+        val seq = r.optJSONArray("sequence") ?: return emptyList()
+        return (0 until seq.length()).mapNotNull { i ->
+            seq.optJSONObject(i)?.optJSONObject("track")?.let(::parseTrack)
         }
-        return WaveBatch(r.str("batchId").ifEmpty { null }, list)
     }
 
     /** Обратная связь для волны: radioStarted, trackStarted, trackFinished, skip. */
-    fun waveFeedback(type: String, batchId: String?, trackKey: String? = null, playedSec: Double? = null, station: String = WAVE) {
-        val body = JSONObject()
-            .put("type", type)
-            .put("timestamp", System.currentTimeMillis() / 1000.0)
-        if (type == "radioStarted") body.put("from", "YandexMusicAndroid")
-        trackKey?.let { body.put("trackId", it) }
-        playedSec?.let { body.put("totalPlayedSeconds", it) }
-        var path = "/rotor/station/$station/feedback"
-        if (batchId != null) path += "?batch-id=" + enc(batchId)
-        postJson(path, body)
+    fun waveFeedback(sessionId: String, type: String, batchId: String?, trackKey: String? = null, playedSec: Double? = null) {
+        val event = JSONObject().put("type", type).put("timestamp", isoNow())
+        trackKey?.let { event.put("trackId", it) }
+        playedSec?.let { event.put("totalPlayedSeconds", it) }
+        val body = JSONObject().put("event", event)
+        batchId?.let { body.put("batchId", it) }
+        if (type == "radioStarted") body.put("from", "radio-mobile-user-onyourwave")
+        postJson("/rotor/session/$sessionId/feedback", body)
     }
+
+    private fun isoNow(): String =
+        java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US)
+            .apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
+            .format(java.util.Date())
 
     // ---------- Настройки волны ----------
 
-    data class WaveSettings(val mood: String, val diversity: String, val language: String)
-
-    fun waveSettings(): WaveSettings {
-        val r = get("/rotor/station/$WAVE/info").getJSONArray("result").getJSONObject(0)
-        val s = r.optJSONObject("settings2") ?: JSONObject()
-        return WaveSettings(
-            s.str("moodEnergy").ifEmpty { "all" },
-            s.str("diversity").ifEmpty { "default" },
-            s.str("language").ifEmpty { "any" },
-        )
-    }
-
-    fun setWaveSettings(w: WaveSettings) {
-        postJson(
-            "/rotor/station/$WAVE/settings3",
-            JSONObject().put("moodEnergy", w.mood).put("diversity", w.diversity)
-                .put("language", w.language).put("type", "rotor"),
-        )
+    /** Настройки «Моей волны». Хранятся в приложении и передаются сидами при старте сессии. */
+    data class WaveSettings(val mood: String, val diversity: String, val language: String) {
+        val seeds: List<String> get() = buildList {
+            if (mood != "all") add("settingMoodEnergy:$mood")
+            if (diversity != "default") add("settingDiversity:$diversity")
+            if (language != "any") add("settingLanguage:$language")
+        }
     }
 
     // ---------- Поиск, артисты, альбомы, плейлисты ----------

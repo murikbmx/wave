@@ -95,6 +95,7 @@ object Playback {
 
     private val known = HashMap<String, Track>()
     private var waveBatchId: String? = null
+    private var waveSessionId: String? = null
     private var lastTrack: Track? = null
     private var lastIndex = -1
     private var startedAt = 0L
@@ -280,7 +281,7 @@ object Playback {
                     }
                 }
                 if (now != null && now.id != prev?.id) feedback("trackStarted", now, null)
-                if (player.mediaItemCount - index <= 3) loadMoreWave(now?.key)
+                if (player.mediaItemCount - index <= 3) loadMoreWave()
             }
 
             autoAdvance = false
@@ -388,16 +389,15 @@ object Playback {
         waveLoading.value = true
         scope.launch {
             try {
-                val batch = withContext(Dispatchers.IO) {
-                    runCatching { api.waveFeedback("radioStarted", null, station = st) }
-                    api.waveTracks(null, st)
-                }
+                val batch = withContext(Dispatchers.IO) { api.waveStart(seedsFor(st)) }
                 val items = batch.tracks.filter { it.available }
                 if (items.isEmpty()) {
                     messages.emit("Волна не вернула ни одного трека")
                     return@launch
                 }
+                waveSessionId = batch.sessionId
                 waveBatchId = batch.batchId
+                feedback("radioStarted", null, null)
                 lastTrack = null
                 lastIndex = -1
                 source.value = Source.WAVE
@@ -419,13 +419,33 @@ object Playback {
     /** Волна сейчас загружает старт или очередную порцию треков. */
     val waveBusy: Boolean get() = waveLoading.value || moreJob?.isActive == true
 
-    private fun loadMoreWave(queue: String?) {
+    /** Сиды станции: сама станция плюс настройки, если это «Моя волна». */
+    private fun seedsFor(st: String): List<String> =
+        if (st == YandexApi.WAVE) listOf(st) + (waveSettings.value ?: Prefs.waveSettings).seeds else listOf(st)
+
+    /** Ключи треков в очереди волны (последние 30), последний — тот, после которого продолжать. */
+    private fun waveQueue(upTo: Int = player.mediaItemCount - 1): List<String> =
+        (maxOf(0, upTo - 29)..upTo).mapNotNull { i ->
+            if (i < 0 || i >= player.mediaItemCount) null else known[player.getMediaItemAt(i).mediaId]?.key
+        }
+
+    private fun loadMoreWave() {
         if (moreJob?.isActive == true) return
         moreJob = scope.launch {
             try {
                 val st = station.value
-                val batch = withContext(Dispatchers.IO) { api.waveTracks(queue, st) }
+                val queue = waveQueue()
+                val session = waveSessionId
+                val batch = withContext(Dispatchers.IO) {
+                    try {
+                        if (session == null) throw YandexApi.UnknownSessionException()
+                        api.waveNext(session, queue)
+                    } catch (e: YandexApi.UnknownSessionException) {
+                        api.waveStart(seedsFor(st), queue)
+                    }
+                }
                 if (source.value != Source.WAVE || station.value != st) return@launch
+                waveSessionId = batch.sessionId
                 waveBatchId = batch.batchId ?: waveBatchId
                 val existing = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }.toSet()
                 val fresh = batch.tracks.filter { it.available && it.id !in existing }
@@ -440,38 +460,27 @@ object Playback {
     }
 
     private fun feedback(type: String, t: Track?, played: Double?) {
+        val session = waveSessionId ?: return
         val batch = waveBatchId
-        val st = station.value
         scope.launch(Dispatchers.IO) {
-            runCatching { api.waveFeedback(type, batch, t?.key, played, st) }
+            runCatching { api.waveFeedback(session, type, batch, t?.key, played) }
         }
     }
 
     fun loadWaveSettings() {
-        scope.launch {
-            runCatching { withContext(Dispatchers.IO) { api.waveSettings() } }
-                .onSuccess { waveSettings.value = it }
-        }
+        waveSettings.value = Prefs.waveSettings
     }
 
-    /** Меняет настройки волны; если волна играет — следующие треки сразу подбираются заново. */
+    /** Меняет настройки волны; если волна играет — начинается новая сессия и следующие треки подбираются заново. */
     fun applyWaveSettings(w: YandexApi.WaveSettings) {
-        val old = waveSettings.value
         waveSettings.value = w
-        scope.launch {
-            try {
-                withContext(Dispatchers.IO) { api.setWaveSettings(w) }
-                if (source.value == Source.WAVE && station.value == YandexApi.WAVE && player.mediaItemCount > 0) {
-                    val cur = player.currentMediaItemIndex
-                    if (cur + 1 < player.mediaItemCount) player.removeMediaItems(cur + 1, player.mediaItemCount)
-                    moreJob?.cancel()
-                    loadMoreWave(current.value?.key)
-                }
-            } catch (e: Exception) {
-                waveSettings.value = old
-                messages.emit(errText(e))
-            }
-        }
+        Prefs.waveSettings = w
+        if (source.value != Source.WAVE || station.value != YandexApi.WAVE || player.mediaItemCount == 0) return
+        moreJob?.cancel()
+        val cur = player.currentMediaItemIndex
+        if (cur + 1 < player.mediaItemCount) player.removeMediaItems(cur + 1, player.mediaItemCount)
+        waveSessionId = null // loadMoreWave начнёт новую сессию с новыми сидами
+        loadMoreWave()
     }
 
     // ---------- Таймер сна ----------
@@ -954,7 +963,7 @@ object Playback {
 
     fun next() {
         if (player.hasNextMediaItem()) player.seekToNextMediaItem()
-        else if (source.value == Source.WAVE) { advanceAfterLoad = true; loadMoreWave(current.value?.key) }
+        else if (source.value == Source.WAVE) { advanceAfterLoad = true; loadMoreWave() }
     }
 
     fun prev() {
