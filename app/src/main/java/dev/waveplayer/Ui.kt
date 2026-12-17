@@ -1331,7 +1331,7 @@ fun FullPlayer(t: Track, sheet: PlayerSheet) {
         val art: @Composable (Modifier) -> Unit = { m ->
             Box(m, contentAlignment = Alignment.Center) {
                 if (showLyrics && lyricsOn) {
-                    LyricsView(t, progress.pos, Modifier.fillMaxSize().padding(vertical = 8.dp))
+                    LyricsView(t, Modifier.fillMaxSize().padding(vertical = 8.dp))
                 } else {
                     Cover(t.coverUrl, Modifier.aspectRatio(1f).swipeTracks(t.id), corner = 20.dp)
                 }

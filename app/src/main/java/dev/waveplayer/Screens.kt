@@ -58,6 +58,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,6 +70,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
@@ -723,8 +731,16 @@ fun sleepStatus(at: Long?, afterTrack: Boolean): String? {
  * тап по строке перематывает к ней.
  */
 @Composable
-fun LyricsView(t: Track, positionMs: Long, modifier: Modifier) {
+fun LyricsView(t: Track, modifier: Modifier) {
     val (lines, err, retry) = rememberLoad(t.id) { Playback.api.lyrics(t.id, synced = true) ?: emptyList() }
+    // Своя частая выборка позиции: общий прогресс плеера обновляется раз в 500 мс, для строк это заметно поздно.
+    var positionMs by remember { mutableLongStateOf(Playback.player.currentPosition) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            positionMs = Playback.player.currentPosition
+            delay(150)
+        }
+    }
     Box(modifier, contentAlignment = Alignment.Center) {
         when {
             lines == null -> if (err == null) CircularProgressIndicator() else TextButton(onClick = retry) { Text("Не загрузился текст — повторить") }
@@ -736,21 +752,46 @@ fun LyricsView(t: Track, positionMs: Long, modifier: Modifier) {
                 }
                 val state = rememberLazyListState()
                 LaunchedEffect(active) {
-                    if (active >= 0) state.animateScrollToItem((active - 2).coerceAtLeast(0))
+                    if (active < 0) return@LaunchedEffect
+                    fun item() = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == active }
+                    // Строка далеко (перемотка) — сначала прыжок к ней, дальше плавно к центру.
+                    if (item() == null) state.scrollToItem(active)
+                    val it = item() ?: return@LaunchedEffect
+                    val info = state.layoutInfo
+                    val center = (info.viewportStartOffset + info.viewportEndOffset) / 2
+                    state.animateScrollBy(
+                        (it.offset + it.size / 2 - center).toFloat(),
+                        tween(durationMillis = 600, easing = FastOutSlowInEasing),
+                    )
                 }
                 LazyColumn(state = state, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 24.dp)) {
                     itemsIndexed(lines) { i, l ->
                         val isActive = i == active
-                        Text(
-                            l.text.ifBlank { "♪" },
-                            style = if (synced) MaterialTheme.typography.titleLarge else MaterialTheme.typography.bodyLarge,
-                            fontWeight = if (synced) FontWeight.Bold else FontWeight.Normal,
-                            color = when {
+                        val color by animateColorAsState(
+                            when {
                                 !synced -> Color.White.copy(alpha = 0.9f)
                                 isActive -> Color.White
                                 else -> Color.White.copy(alpha = 0.35f)
                             },
-                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                            tween(durationMillis = 400),
+                            label = "lyricColor",
+                        )
+                        val scale by animateFloatAsState(
+                            if (!synced || isActive) 1f else 0.94f,
+                            tween(durationMillis = 400, easing = FastOutSlowInEasing),
+                            label = "lyricScale",
+                        )
+                        Text(
+                            l.text.ifBlank { "♪" },
+                            style = if (synced) MaterialTheme.typography.titleLarge else MaterialTheme.typography.bodyLarge,
+                            fontWeight = if (synced) FontWeight.Bold else FontWeight.Normal,
+                            color = color,
+                            modifier = Modifier.fillMaxWidth()
+                                .graphicsLayer {
+                                    scaleX = scale; scaleY = scale
+                                    transformOrigin = TransformOrigin(0f, 0.5f)
+                                }
+                                .clip(RoundedCornerShape(8.dp))
                                 .clickable(enabled = synced) { l.timeMs?.let { Playback.player.seekTo(it) } }
                                 .padding(vertical = if (synced) 6.dp else 2.dp, horizontal = 4.dp),
                         )
