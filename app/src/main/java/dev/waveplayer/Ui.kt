@@ -84,6 +84,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -568,6 +569,7 @@ fun SeekBar(progress: Progress) {
 fun SeekHoldButton(icon: ImageVector, desc: String, forward: Boolean, size: Dp = 48.dp, iconSize: Dp = 24.dp) {
     var holding by remember { mutableStateOf(false) }
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     Box(
         Modifier
             .size(size)
@@ -579,7 +581,12 @@ fun SeekHoldButton(icon: ImageVector, desc: String, forward: Boolean, size: Dp =
                     // true — отпустили (нажатие), false — жест отменён (палец ушёл в свайп), null — держат.
                     val quick = withTimeoutOrNull(400) { waitForUpOrCancellation() != null }
                     if (quick == true) {
-                        if (forward) Playback.next() else Playback.prev()
+                        when {
+                            forward -> TrackSkip.skip(scope, -1) { Playback.next() }
+                            // «Назад» в середине трека перематывает в начало — обложка остаётся.
+                            Playback.player.currentPosition > 3000 || !Playback.player.hasPreviousMediaItem() -> Playback.prev()
+                            else -> TrackSkip.skip(scope, 1) { Playback.prevTrack() }
+                        }
                         return@awaitEachGesture
                     }
                     if (quick == false) return@awaitEachGesture
@@ -604,6 +611,23 @@ fun SeekHoldButton(icon: ImageVector, desc: String, forward: Boolean, size: Dp =
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, null, Modifier.size(iconSize))
+    }
+}
+
+/**
+ * Переключение трека (свайпом или кнопками |< >|): все обложки на экране — мини-плеер,
+ * «Моя волна», полноэкранный плеер — уезжают синхронно, и только потом трек меняется.
+ */
+object TrackSkip {
+    /** -1 — следующий (обложка уезжает влево), +1 — предыдущий (вправо). */
+    val requests = kotlinx.coroutines.flow.MutableSharedFlow<Int>(extraBufferCapacity = 4)
+    const val EXIT_MS = 160
+
+    fun skip(scope: kotlinx.coroutines.CoroutineScope, dir: Int, switch: () -> Unit) {
+        // Нет видимых обложек — незачем ждать анимацию.
+        if (requests.subscriptionCount.value == 0) { switch(); return }
+        requests.tryEmit(dir)
+        scope.launch { delay(EXIT_MS.toLong()); switch() }
     }
 }
 
@@ -662,15 +686,15 @@ fun Modifier.swipeTracks(key: Any): Modifier {
         }
     }
 
-    fun leave(dir: Int, switch: () -> Unit) = scope.launch {
+    fun leave(dir: Int, switch: (() -> Unit)?) = scope.launch {
         st.fallback?.cancel()
         st.pending = dir
         // Сначала старая обложка уезжает целиком, и только потом меняем трек — иначе новая
         // подменит её на полпути. Обложки соседей заранее в памяти (PrefetchNeighbors), так что пауз нет.
-        val exit = launch { offset.animateTo(dir * st.width, tween(160, easing = FastOutLinearInEasing)) }
+        val exit = launch { offset.animateTo(dir * st.width, tween(TrackSkip.EXIT_MS, easing = FastOutLinearInEasing)) }
         st.leaving = exit
         exit.join()
-        switch()
+        switch?.invoke() // null — трек переключит сама кнопка (TrackSkip)
         // Трек так и не сменился — вернуть обложку. Пока волна догружает треки, ждём.
         st.fallback = scope.launch {
             delay(400)
@@ -684,16 +708,21 @@ fun Modifier.swipeTracks(key: Any): Modifier {
         }
     }
 
+    // Нажали |< или >| — уехать так же, как при свайпе.
+    LaunchedEffect(Unit) { TrackSkip.requests.collect { dir -> leave(dir, null) } }
+
     return this
+        // Ширина нужна и кнопкам, а pointerInput запускается только при первом касании.
+        .onSizeChanged { st.width = it.width.toFloat().coerceAtLeast(1f) }
         .pointerInput(Unit) {
-            st.width = size.width.toFloat()
             val threshold = size.width * 0.25f
             detectHorizontalDragGestures(
                 onDragEnd = {
                     val x = offset.value
                     when {
-                        x < -threshold -> leave(-1) { Playback.next() }
-                        x > threshold && Playback.player.hasPreviousMediaItem() -> leave(1) { Playback.prevTrack() }
+                        // Через TrackSkip — чтобы вместе уехали все обложки на экране (мини-плеер, «Моя волна»).
+                        x < -threshold -> TrackSkip.skip(scope, -1) { Playback.next() }
+                        x > threshold && Playback.player.hasPreviousMediaItem() -> TrackSkip.skip(scope, 1) { Playback.prevTrack() }
                         else -> scope.launch {
                             if (x > threshold) Playback.player.seekTo(0)
                             offset.animateTo(0f, spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium))
@@ -719,11 +748,12 @@ fun Modifier.swipeTracks(key: Any): Modifier {
 fun MiniPlayer(t: Track, onClick: () -> Unit) {
     val playing by Playback.isPlaying.collectAsState()
     val progress = rememberProgress()
-    Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.8f), modifier = Modifier.fillMaxWidth().swipeTracks(t.id).clickable(onClick = onClick)) {
+    Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.8f), modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)) {
         Column {
             LinearProgressIndicator(progress = { progress.fraction }, modifier = Modifier.fillMaxWidth().height(2.dp))
             Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                // Уезжают только обложка с названием, кнопки остаются на месте.
+                Row(Modifier.weight(1f).clipToBounds().swipeTracks(t.id), verticalAlignment = Alignment.CenterVertically) {
                 Cover(t.coverUrl, Modifier.size(44.dp))
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                     Text(t.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
@@ -1453,8 +1483,13 @@ object VisualizerPref {
 
 /**
  * Полосы спектра того, что играет, — как визуализатор экрана блокировки LineageOS:
- * широкие полупрозрачные столбики, высота в дБ, каждый за 128 мс доезжает до нового уровня.
+ * широкие полупрозрачные столбики, высота в дБ. Новый спектр приходит раз в ~50 мс.
+ * Как у индикатора уровня: вверх полоса прыгает быстро (удар виден почти сразу, задержка
+ * до пика ~25–55 мс), а опадает медленно — поэтому не дёргается.
  */
+private const val SPECTRUM_ATTACK_NS = 30e6f
+private const val SPECTRUM_DECAY_NS = 180e6f
+
 @Composable
 fun SpectrumBars(playing: Boolean, modifier: Modifier) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -1480,21 +1515,40 @@ fun SpectrumBars(playing: Boolean, modifier: Modifier) {
     val to = remember { FloatArray(n) }
     val value = remember { FloatArray(n) }
     val startNs = remember { LongArray(n) }
+    val durNs = remember { FloatArray(n) { SPECTRUM_DECAY_NS } }
     var tick by remember { mutableStateOf(0L) }
     val isPlaying by rememberUpdatedState(playing)
     val session by Playback.audioSession.collectAsState()
 
-    DisposableEffect(session) {
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(session, lifecycle) {
+        // Первый спектр после открытия плеера показываем сразу, а не растим полосы из нуля.
+        var fresh = true
         Spectrum.onData = { db ->
             val now = System.nanoTime()
-            for (i in 0 until n) {
+            if (fresh && isPlaying) {
+                fresh = false
+                for (i in 0 until n) { from[i] = db[i]; to[i] = db[i]; value[i] = db[i]; startNs[i] = now }
+            } else for (i in 0 until n) {
                 from[i] = value[i]
                 to[i] = if (isPlaying) db[i] else 0f
+                durNs[i] = if (to[i] > value[i]) SPECTRUM_ATTACK_NS else SPECTRUM_DECAY_NS
                 startNs[i] = now
             }
         }
-        Spectrum.start(session)
+        // После блокировки экрана система перестаёт отдавать спектр старому Visualizer —
+        // поэтому отпускаем его, пока экран не виден, и создаём заново при возвращении.
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_START -> { fresh = true; Spectrum.start(session) }
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> Spectrum.stop()
+                else -> Unit
+            }
+        }
+        // Наблюдатель сразу получит ON_START, если экран уже виден.
+        lifecycle.addObserver(observer)
         onDispose {
+            lifecycle.removeObserver(observer)
             Spectrum.onData = null
             Spectrum.stop()
         }
@@ -1504,10 +1558,10 @@ fun SpectrumBars(playing: Boolean, modifier: Modifier) {
             androidx.compose.runtime.withFrameNanos { frame ->
                 val now = System.nanoTime()
                 for (i in 0 until n) {
-                    if (!isPlaying && to[i] != 0f) { from[i] = value[i]; to[i] = 0f; startNs[i] = now }
-                    val t = ((now - startNs[i]) / 128e6f).coerceIn(0f, 1f)
-                    // Как у ValueAnimator по умолчанию: ускорение, потом замедление.
-                    val k = (kotlin.math.cos((t + 1) * Math.PI) / 2 + 0.5).toFloat()
+                    if (!isPlaying && to[i] != 0f) { from[i] = value[i]; to[i] = 0f; durNs[i] = SPECTRUM_DECAY_NS; startNs[i] = now }
+                    val t = ((now - startNs[i]) / durNs[i]).coerceIn(0f, 1f)
+                    // Замедление к концу: рост стартует сразу, спад мягко затухает.
+                    val k = 1f - (1f - t) * (1f - t)
                     value[i] = from[i] + (to[i] - from[i]) * k
                 }
                 tick = frame
