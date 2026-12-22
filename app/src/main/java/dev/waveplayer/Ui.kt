@@ -99,10 +99,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.FastOutLinearInEasing
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.layout.offset
@@ -168,10 +165,11 @@ private const val MB = 1024L * 1024L
 
 @Composable
 fun WaveTheme(content: @Composable () -> Unit) {
+    val accent = animatedAccent()
     MaterialTheme(
         colorScheme = darkColorScheme(
-            primary = animatedAccent().let { it },
-            onPrimary = onAccent(animatedAccent()),
+            primary = accent,
+            onPrimary = onAccent(accent),
             secondary = Color(0xFFFF8FB1),
             background = Color(0xFF0E0E13),
             surface = Color(0xFF15151C),
@@ -577,7 +575,8 @@ fun SeekHoldButton(icon: ImageVector, desc: String, forward: Boolean, size: Dp =
             .background(if (holding) Color.White.copy(alpha = 0.15f) else Color.Transparent)
             .pointerInput(forward) {
                 awaitEachGesture {
-                    awaitFirstDown()
+                    // Забираем касание себе, иначе нажатие в мини-плеере заодно откроет полный плеер.
+                    awaitFirstDown().consume()
                     // true — отпустили (нажатие), false — жест отменён (палец ушёл в свайп), null — держат.
                     val quick = withTimeoutOrNull(400) { waitForUpOrCancellation() != null }
                     if (quick == true) {
@@ -1025,9 +1024,9 @@ fun LikesTab() {
 @OptIn(ExperimentalFoundationApi::class)
 fun TrackRow(t: Track, isCurrent: Boolean, onClick: () -> Unit) {
     val online by Playback.online.collectAsState()
-    val dl by Playback.downloadedIds.collectAsState()
+    val downloaded by Playback.downloadedIds.collectAsState()
     // Без сети приглушаем треки, которых нет на телефоне.
-    val reachable = remember(t.id, online, dl) { online || Playback.playableOffline(t.id) }
+    val reachable = remember(t.id, online, downloaded) { online || Playback.playableOffline(t.id) }
     Row(
         Modifier
             .fillMaxWidth()
@@ -1049,7 +1048,6 @@ fun TrackRow(t: Track, isCurrent: Boolean, onClick: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        val downloaded by Playback.downloadedIds.collectAsState()
         val downloading by Playback.downloadingId.collectAsState()
         when (t.id) {
             downloading -> CircularProgressIndicator(Modifier.padding(end = 8.dp).size(14.dp), strokeWidth = 2.dp)

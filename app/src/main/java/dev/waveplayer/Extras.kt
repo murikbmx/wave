@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
@@ -61,7 +60,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
@@ -208,7 +206,7 @@ fun PlaylistPickerSheet(t: Track, onDone: () -> Unit) {
                                 busy = true
                                 scope.launch {
                                     try {
-                                        withContext(Dispatchers.IO) { Playback.api.addToPlaylist(p.uid, p.kind, t) }
+                                        withContext(Dispatchers.IO) { Playback.api.addTracksToPlaylist(p.uid, p.kind, listOf(t)) }
                                         Playback.messages.emit("Добавлен в «${p.title}»")
                                     } catch (e: Exception) {
                                         Playback.messages.emit(Playback.errText(e))

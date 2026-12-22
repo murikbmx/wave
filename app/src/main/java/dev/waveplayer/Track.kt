@@ -17,7 +17,6 @@ data class PlaylistRef(
     val coverUrl: String?,
     val trackCount: Int,
     val subtitle: String = "",
-    val revision: Int = 0,
 )
 
 data class Track(
@@ -32,7 +31,6 @@ data class Track(
     val available: Boolean,
     val artistList: List<Artist> = emptyList(),
     val hasLyrics: Boolean = false,
-    val hasSyncLyrics: Boolean = false,
     /** Интегральная громкость по EBU R128 (LUFS), если Яндекс её прислал. */
     val loudness: Double? = null,
     /** Когда в треке заканчивается звук (мс): дальше обычно тишина. */

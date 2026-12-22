@@ -11,7 +11,6 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
-import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -25,6 +24,7 @@ import androidx.media3.datasource.cache.NoOpCacheEvictor
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -66,7 +66,8 @@ object Playback {
     val source = MutableStateFlow(Source.NONE)
     /** Название того, что играет: «Мне нравится», название альбома, плейлиста… */
     val sourceTitle = MutableStateFlow("")
-    val waveSettings = MutableStateFlow<YandexApi.WaveSettings?>(null)
+    /** Настройки волны хранятся в [Prefs]; к моменту первого обращения они уже инициализированы (см. App). */
+    val waveSettings = MutableStateFlow(Prefs.waveSettings)
     /** Какая станция играет: «Моя волна» (user:onyourwave), волна по треку (track:…) или артисту (artist:…). */
     val station = MutableStateFlow(YandexApi.WAVE)
     val repeatMode = MutableStateFlow(Player.REPEAT_MODE_OFF)
@@ -131,8 +132,7 @@ object Playback {
         )
         downloads = SimpleCache(File(ctx.filesDir, "downloads"), NoOpCacheEvictor(), db)
         downloadedIds.value = downloads.keys.mapNotNull { k ->
-            val len = ContentMetadata.getContentLength(downloads.getContentMetadata(k))
-            if (len > 0 && downloads.isCached(k, 0, len)) k.substringBefore('@')
+            if (downloads.hasWhole(k)) k.substringBefore('@')
             else { runCatching { downloads.removeResource(k) }; null }
         }.toSet()
 
@@ -194,10 +194,13 @@ object Playback {
         startVolumeLoop()
 
         loggedIn.value = Prefs.token != null
-        if (loggedIn.value) {
-            loadLikes()
-            loadWaveSettings()
-        }
+        if (loggedIn.value) loadLikes()
+    }
+
+    /** Лежит ли в хранилище весь файл, от первого до последнего байта. */
+    private fun SimpleCache.hasWhole(key: String): Boolean {
+        val len = ContentMetadata.getContentLength(getContentMetadata(key))
+        return len > 0 && isCached(key, 0, len)
     }
 
     /**
@@ -209,8 +212,7 @@ object Playback {
         val order = listOf(pref) + Quality.entries.filter { it != pref && it != Quality.AUTO }.sortedByDescending { it.kbps }
         for (q in order) {
             val k = "$id@${q.name}"
-            val len = ContentMetadata.getContentLength(cache.getContentMetadata(k))
-            if (len > 0 && cache.isCached(k, 0, len)) return k
+            if (cache.hasWhole(k)) return k
         }
         return "$id@${pref.name}"
     }
@@ -219,8 +221,7 @@ object Playback {
         if (id !in downloadedIds.value) return null
         for (q in Quality.entries) {
             val k = "$id@${q.name}"
-            val len = ContentMetadata.getContentLength(downloads.getContentMetadata(k))
-            if (len > 0 && downloads.isCached(k, 0, len)) return k
+            if (downloads.hasWhole(k)) return k
         }
         return null
     }
@@ -341,7 +342,6 @@ object Playback {
             loggedIn.value = true
             if (!acc.hasPlus) messages.emit("Подписки Плюс нет — будут доступны только отрывки")
             loadLikes()
-            loadWaveSettings()
             null
         } catch (e: Exception) {
             Prefs.token = null
@@ -427,7 +427,7 @@ object Playback {
 
     /** Сиды станции: сама станция плюс настройки, если это «Моя волна». */
     private fun seedsFor(st: String): List<String> =
-        if (st == YandexApi.WAVE) listOf(st) + (waveSettings.value ?: Prefs.waveSettings).seeds else listOf(st)
+        if (st == YandexApi.WAVE) listOf(st) + waveSettings.value.seeds else listOf(st)
 
     /** Ключи треков в очереди волны (последние 30), последний — тот, после которого продолжать. */
     private fun waveQueue(upTo: Int = player.mediaItemCount - 1): List<String> =
@@ -457,6 +457,8 @@ object Playback {
                 val fresh = batch.tracks.filter { it.available && it.id !in existing }
                 player.addMediaItems(fresh.map(::toItem))
                 if (advanceAfterLoad && player.hasNextMediaItem()) player.seekToNextMediaItem()
+            } catch (e: CancellationException) {
+                throw e // сменили настройки волны — это не ошибка
             } catch (e: Exception) {
                 messages.emit(errText(e))
             } finally {
@@ -471,10 +473,6 @@ object Playback {
         scope.launch(Dispatchers.IO) {
             runCatching { api.waveFeedback(session, type, batch, t?.key, played) }
         }
-    }
-
-    fun loadWaveSettings() {
-        waveSettings.value = Prefs.waveSettings
     }
 
     /** Меняет настройки волны; если волна играет — начинается новая сессия и следующие треки подбираются заново. */
@@ -633,15 +631,13 @@ object Playback {
     private fun addToHistory(t: Track) {
         val list = (listOf(t) + history.value.filter { it.id != t.id }).take(300)
         history.value = list
-        scope.launch(Dispatchers.IO) { runCatching { saveHistory(list) } }
+        scope.launch(Dispatchers.IO) { runCatching { saveTracks(historyFile, list) } }
     }
 
     fun clearHistory() {
         history.value = emptyList()
         scope.launch(Dispatchers.IO) { historyFile.delete() }
     }
-
-    private fun saveHistory(list: List<Track>) = saveTracks(historyFile, list)
 
     private fun saveTracks(file: File, list: List<Track>) {
         val arr = JSONArray()
@@ -650,6 +646,7 @@ object Playback {
                 JSONObject().put("id", t.id).put("album", t.albumId).put("title", t.title)
                     .put("artists", t.artists).put("cover", t.coverUrl).put("dur", t.durationMs)
                     .put("cutout", t.artistCutoutUrl)
+                    .put("lyrics", t.hasLyrics).put("lufs", t.loudness).put("fadeEnd", t.fadeOutEndMs)
                     .put("artistIds", JSONArray(t.artistList.map { "${it.id}\t${it.name}\t${it.coverUrl.orEmpty()}" })),
             )
         }
@@ -674,6 +671,9 @@ object Playback {
                 artistCutoutUrl = o.s("cutout"),
                 durationMs = o.optLong("dur"),
                 available = true,
+                hasLyrics = o.optBoolean("lyrics"),
+                loudness = o.optDouble("lufs").takeIf { !it.isNaN() },
+                fadeOutEndMs = o.optLong("fadeEnd").takeIf { it > 0 },
                 artistList = (0 until (ids?.length() ?: 0)).map {
                     val p = ids!!.getString(it).split('\t')
                     Artist(p[0], p.getOrElse(1) { "" }, p.getOrElse(2) { "" }.ifEmpty { null })
@@ -703,11 +703,7 @@ object Playback {
     /** Трек можно сыграть без интернета: скачан или целиком лежит в кэше. */
     fun playableOffline(id: String): Boolean {
         if (id in downloadedIds.value) return true
-        return Quality.entries.any { q ->
-            val k = "$id@${q.name}"
-            val len = ContentMetadata.getContentLength(cache.getContentMetadata(k))
-            len > 0 && cache.isCached(k, 0, len)
-        }
+        return Quality.entries.any { cache.hasWhole("$id@${it.name}") }
     }
 
     // ---------- Очередь ----------
@@ -848,7 +844,7 @@ object Playback {
         return fromLikes + pinned.value.values.filter { it.id in ids && it.id !in seen }
     }
 
-    // ---------- Мне нравится ----------    // ---------- Мне нравится ----------
+    // ---------- Мне нравится ----------
 
     fun loadLikes() {
         if (likesLoading.value) return

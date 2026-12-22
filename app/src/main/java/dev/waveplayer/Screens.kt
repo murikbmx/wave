@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -85,6 +84,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -129,6 +129,8 @@ fun <T> rememberLoad(key: Any, load: () -> T): Triple<T?, String?, () -> Unit> {
         error = null
         try {
             data = withContext(Dispatchers.IO) { load() }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             error = Playback.errText(e)
         }
@@ -178,14 +180,18 @@ fun QueueTrackRow(t: Track, list: List<Track>, index: Int, title: String) {
 }
 
 @Composable
-fun PlayButtons(list: List<Track>, title: String) {
+fun PlayButtons(list: List<Track>, title: String) =
+    PlayButtons(enabled = list.isNotEmpty()) { shuffled -> Playback.playList(list, 0, title, shuffled) }
+
+@Composable
+fun PlayButtons(enabled: Boolean, onPlay: (shuffled: Boolean) -> Unit) {
     Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilledTonalButton(onClick = { Playback.playList(list, 0, title) }, enabled = list.isNotEmpty()) {
+        FilledTonalButton(onClick = { onPlay(false) }, enabled = enabled) {
             Icon(Icons.Rounded.PlayArrow, null, Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
             Text("Слушать")
         }
-        OutlinedButton(onClick = { Playback.playList(list, 0, title, shuffled = true) }, enabled = list.isNotEmpty()) {
+        OutlinedButton(onClick = { onPlay(true) }, enabled = enabled) {
             Icon(Icons.Rounded.Shuffle, null, Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
             Text("Вперемешку")
@@ -299,6 +305,8 @@ fun SearchTab() {
         try {
             result = withContext(Dispatchers.IO) { Playback.api.search(q) }
             error = null
+        } catch (e: CancellationException) {
+            throw e // продолжили печатать — это не ошибка
         } catch (e: Exception) {
             error = Playback.errText(e)
         } finally {
@@ -441,6 +449,10 @@ fun ArtistScreen(s: Screen.ArtistS) {
     val (page, err, retry) = rememberLoad(s) { Playback.api.artist(s.id) }
     var allTracks by remember(s) { mutableStateOf<List<Track>?>(null) }
     val scope = rememberCoroutineScope()
+    /** Все треки артиста; загружаются один раз, по первому требованию. */
+    suspend fun loadAll(): Result<List<Track>> = runCatching {
+        allTracks ?: withContext(Dispatchers.IO) { Playback.api.artistTracks(s.id) }.also { allTracks = it }
+    }
     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
     val cols = gridCols(maxWidth)
     Column(Modifier.fillMaxSize()) {
@@ -462,32 +474,18 @@ fun ArtistScreen(s: Screen.ArtistS) {
             }
             val shown = allTracks ?: page.popular
             item {
-                Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton(onClick = {
-                        // «Слушать» играет все треки артиста, а не только 10 популярных.
-                        scope.launch {
-                            val list = allTracks ?: runCatching { withContext(Dispatchers.IO) { Playback.api.artistTracks(s.id) } }
-                                .getOrNull()?.also { allTracks = it } ?: page.popular
-                            Playback.playList(list, 0, page.artist.name)
-                        }
-                    }) {
-                        Icon(Icons.Rounded.PlayArrow, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Слушать")
-                    }
-                    OutlinedButton(onClick = {
-                        scope.launch {
-                            val list = allTracks ?: runCatching { withContext(Dispatchers.IO) { Playback.api.artistTracks(s.id) } }
-                                .getOrNull()?.also { allTracks = it } ?: page.popular
-                            Playback.playList(list, 0, page.artist.name, shuffled = true)
-                        }
-                    }) {
-                        Icon(Icons.Rounded.Shuffle, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Вперемешку")
+                // Играем все треки артиста, а не только 10 популярных.
+                PlayButtons(enabled = true) { shuffled ->
+                    scope.launch {
+                        val list = loadAll().getOrDefault(page.popular)
+                        Playback.playList(list, 0, page.artist.name, shuffled)
                     }
                 }
                 OutlinedButton(
                     onClick = { Playback.startArtistWave(page.artist) },
                     modifier = Modifier.padding(horizontal = 16.dp),
                 ) {
-                    Icon(androidx.compose.material.icons.Icons.Rounded.Waves, null, Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Waves, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Волна по артисту")
                 }
@@ -497,9 +495,7 @@ fun ArtistScreen(s: Screen.ArtistS) {
             if (allTracks == null) item {
                 TextButton(onClick = {
                     scope.launch {
-                        runCatching { withContext(Dispatchers.IO) { Playback.api.artistTracks(s.id) } }
-                            .onSuccess { allTracks = it }
-                            .onFailure { Playback.messages.tryEmit(Playback.errText(it)) }
+                        loadAll().onFailure { if (it !is CancellationException) Playback.messages.tryEmit(Playback.errText(it)) }
                     }
                 }, modifier = Modifier.padding(horizontal = 8.dp)) { Text("Все треки") }
             }
@@ -638,22 +634,16 @@ private val LANGUAGES = listOf("any" to "Любой", "russian" to "Русски
 
 @Composable
 fun WaveSettingsSheet(onDismiss: () -> Unit) {
-    val settings by Playback.waveSettings.collectAsState()
-    LaunchedEffect(Unit) { if (settings == null) Playback.loadWaveSettings() }
+    val w by Playback.waveSettings.collectAsState()
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 32.dp)) {
             Text("Настроить волну", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            val w = settings
-            if (w == null) {
-                Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                return@Column
-            }
             ChipGroup("Характер", DIVERSITY, w.diversity) { Playback.applyWaveSettings(w.copy(diversity = it)) }
             ChipGroup("Настроение", MOODS, w.mood) { Playback.applyWaveSettings(w.copy(mood = it)) }
             ChipGroup("Язык", LANGUAGES, w.language) { Playback.applyWaveSettings(w.copy(language = it)) }
             Spacer(Modifier.height(8.dp))
             Text(
-                "Настройки сохраняются в аккаунте Яндекса. Следующие треки подберутся заново сразу.",
+                "Настройки хранятся в приложении. Следующие треки подберутся заново сразу.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -732,7 +722,7 @@ fun sleepStatus(at: Long?, afterTrack: Boolean): String? {
  */
 @Composable
 fun LyricsView(t: Track, modifier: Modifier) {
-    val (lines, err, retry) = rememberLoad(t.id) { Playback.api.lyrics(t.id, synced = true) ?: emptyList() }
+    val (lines, err, retry) = rememberLoad(t.id) { Playback.api.lyrics(t.id) ?: emptyList() }
     // Своя частая выборка позиции: общий прогресс плеера обновляется раз в 500 мс, для строк это заметно поздно.
     var positionMs by remember { mutableLongStateOf(Playback.player.currentPosition) }
     LaunchedEffect(Unit) {

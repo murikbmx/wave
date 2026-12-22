@@ -56,7 +56,7 @@ class YandexApi(private val token: () -> String?) {
         return JSONObject(call(request(BASE + path).post(body).build()))
     }
 
-    data class Account(val uid: Long, val login: String, val hasPlus: Boolean)
+    data class Account(val uid: Long, val hasPlus: Boolean)
 
     fun account(): Account {
         val r = get("/account/status").getJSONObject("result")
@@ -64,7 +64,6 @@ class YandexApi(private val token: () -> String?) {
         if (!acc.has("uid")) throw ApiException(401, "Токен недействителен")
         return Account(
             uid = acc.getLong("uid"),
-            login = acc.str("login"),
             hasPlus = r.optJSONObject("plus")?.optBoolean("hasPlus") ?: false,
         )
     }
@@ -232,7 +231,10 @@ class YandexApi(private val token: () -> String?) {
         return parsePlaylist(r) ?: throw ApiException(500, "Не удалось создать плейлист")
     }
 
-    /** Добавляет треки в начало своего плейлиста одним запросом (в том же порядке). */
+    /**
+     * Добавляет треки в начало своего плейлиста одним запросом (в том же порядке).
+     * Ревизию берём свежую, чтобы не было конфликта.
+     */
     fun addTracksToPlaylist(uid: Long, kind: Long, list: List<Track>) {
         if (list.isEmpty()) return
         val rev = get("/users/$uid/playlists/$kind").getJSONObject("result").optInt("revision")
@@ -246,27 +248,13 @@ class YandexApi(private val token: () -> String?) {
         call(request("$BASE/users/$uid/playlists/$kind/delete").post(FormBody.Builder().build()).build())
     }
 
-    /** Добавляет трек в начало своего плейлиста. Ревизию берём свежую, чтобы не было конфликта. */
-    fun addToPlaylist(uid: Long, kind: Long, t: Track) {
-        val rev = get("/users/$uid/playlists/$kind").getJSONObject("result").optInt("revision")
-        val trackJson = JSONObject().put("id", t.id)
-        t.albumId?.let { trackJson.put("albumId", it) }
-        val diff = org.json.JSONArray().put(
-            JSONObject().put("op", "insert").put("at", 0).put("tracks", org.json.JSONArray().put(trackJson)),
-        )
-        postForm("/users/$uid/playlists/$kind/change-relative", mapOf("diff" to diff.toString(), "revision" to rev.toString()))
-    }
-
     // ---------- Текст песни ----------
 
     /** Синхронный текст (LRC), если есть, иначе обычный. null — текста нет. */
-    fun lyrics(trackId: String, synced: Boolean): List<LyricLine>? {
-        for (format in if (synced) listOf("LRC", "TEXT") else listOf("TEXT")) {
+    fun lyrics(trackId: String): List<LyricLine>? {
+        for (format in listOf("LRC", "TEXT")) {
             val ts = System.currentTimeMillis() / 1000
-            val mac = Mac.getInstance("HmacSHA256").apply {
-                init(SecretKeySpec(LYRICS_KEY.toByteArray(), "HmacSHA256"))
-            }
-            val sign = Base64.encodeToString(mac.doFinal("$trackId$ts".toByteArray()), Base64.NO_WRAP)
+            val sign = hmac(LYRICS_KEY, "$trackId$ts")
             val url = runCatching {
                 get("/tracks/$trackId/lyrics?format=$format&timeStamp=$ts&sign=${enc(sign)}")
                     .getJSONObject("result").str("downloadUrl")
@@ -303,15 +291,17 @@ class YandexApi(private val token: () -> String?) {
             pool.minBy { it.kbps }
         }
 
-        val xml = call(request(chosen.url).get().build())
+        return directUrl(chosen.url)
+    }
+
+    /** Превращает downloadInfoUrl (XML с хостом и путём) в подписанную прямую ссылку на файл. */
+    private fun directUrl(downloadInfoUrl: String): String {
+        val xml = call(request(downloadInfoUrl).get().build())
         fun tag(n: String) = Regex("<$n>(.*?)</$n>").find(xml)?.groupValues?.get(1)
             ?: throw ApiException(500, "Не удалось получить ссылку на трек")
-        val host = tag("host")
         val path = tag("path")
-        val ts = tag("ts")
-        val s = tag("s")
-        val sign = md5(SIGN_SALT + path.substring(1) + s)
-        return "https://$host/get-mp3/$sign/$ts$path"
+        val sign = md5(SIGN_SALT + path.substring(1) + tag("s"))
+        return "https://${tag("host")}/get-mp3/$sign/${tag("ts")}$path"
     }
 
     /**
@@ -326,10 +316,7 @@ class YandexApi(private val token: () -> String?) {
         val ts = System.currentTimeMillis() / 1000
         val transport = "raw"
         val msg = "$ts$trackId" + "lossless" + codecs.joinToString("") + transport
-        val mac = Mac.getInstance("HmacSHA256").apply {
-            init(SecretKeySpec(FILE_INFO_KEY.toByteArray(), "HmacSHA256"))
-        }
-        val sign = Base64.encodeToString(mac.doFinal(msg.toByteArray()), Base64.NO_WRAP).dropLast(1)
+        val sign = hmac(FILE_INFO_KEY, msg).dropLast(1)
         val url = "$BASE/get-file-info?ts=$ts&trackId=${enc(trackId)}&quality=lossless" +
             "&codecs=${enc(codecs.joinToString(","))}&transports=$transport&sign=${enc(sign)}"
         val req = request(url).header("X-Yandex-Music-Client", DESKTOP_CLIENT).get().build()
@@ -345,11 +332,7 @@ class YandexApi(private val token: () -> String?) {
             .filter { it.str("codec") == "mp3" && it.str("downloadInfoUrl").isNotEmpty() }
         val best = (opts.filter { !it.optBoolean("preview") }.ifEmpty { opts })
             .maxByOrNull { it.optInt("bitrateInKbps") } ?: throw ApiException(404, "Нет MP3 для этого трека")
-        val xml = call(request(best.str("downloadInfoUrl")).get().build())
-        fun tag(n: String) = Regex("<$n>(.*?)</$n>").find(xml)?.groupValues?.get(1)
-            ?: throw ApiException(500, "Не удалось получить ссылку на трек")
-        val path = tag("path")
-        return "https://${tag("host")}/get-mp3/${md5(SIGN_SALT + path.substring(1) + tag("s"))}/${tag("ts")}$path"
+        return directUrl(best.str("downloadInfoUrl"))
     }
 
     /**
@@ -423,7 +406,7 @@ class YandexApi(private val token: () -> String?) {
             val coverRaw = cover?.str("uri")?.ifEmpty { null }
                 ?: cover?.optJSONArray("itemsUri")?.optString(0)?.ifEmpty { null }
                 ?: o.str("ogImage")
-            return PlaylistRef(uid, kind, o.str("title"), img(coverRaw), o.optInt("trackCount"), revision = o.optInt("revision"))
+            return PlaylistRef(uid, kind, o.str("title"), img(coverRaw), o.optInt("trackCount"))
         }
 
         private val LRC_TIME = Regex("""\[(\d+):(\d+)(?:[.:](\d+))?]""")
@@ -440,6 +423,12 @@ class YandexApi(private val token: () -> String?) {
         }.sortedBy { it.timeMs }
 
         private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
+
+        /** HMAC-SHA256 в Base64 — подпись запросов текста песни и ссылок на файлы. */
+        private fun hmac(key: String, msg: String): String {
+            val mac = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(key.toByteArray(), "HmacSHA256")) }
+            return Base64.encodeToString(mac.doFinal(msg.toByteArray()), Base64.NO_WRAP)
+        }
 
         private fun md5(s: String): String =
             MessageDigest.getInstance("MD5").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
@@ -472,7 +461,6 @@ class YandexApi(private val token: () -> String?) {
                 artistList = artistList,
                 hasLyrics = li?.optBoolean("hasAvailableTextLyrics") == true || li?.optBoolean("hasAvailableSyncLyrics") == true ||
                     o.optBoolean("lyricsAvailable"),
-                hasSyncLyrics = li?.optBoolean("hasAvailableSyncLyrics") == true,
                 loudness = r128?.optDouble("i")?.takeIf { !it.isNaN() },
                 fadeOutEndMs = fade?.optDouble("outStop")?.takeIf { !it.isNaN() && it > 0 }?.let { (it * 1000).toLong() },
                 id = id,
