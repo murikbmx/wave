@@ -449,15 +449,19 @@ private fun plural(n: Int, one: String, few: String, many: String): String {
 @Composable
 fun OfflineBanner() {
     val online by Playback.online.collectAsState()
+    val manual by Playback.offlineMode.collectAsState()
     if (online) return
     Row(
-        Modifier.fillMaxWidth().background(Color(0xFF3A2E12)).padding(horizontal = 16.dp, vertical = 6.dp),
+        Modifier.fillMaxWidth().background(Color(0xFF3A2E12))
+            .clickable(enabled = manual) { Playback.setOfflineMode(false) }
+            .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(Icons.Rounded.CloudOff, null, Modifier.size(16.dp), tint = Color(0xFFFFD27A))
         Spacer(Modifier.width(8.dp))
         Text(
-            "Нет сети — играет только скачанное и сохранённое в кэше",
+            if (manual) "Офлайн-режим — нажмите, чтобы выключить"
+            else "Нет сети — играет только скачанное и сохранённое в кэше",
             style = MaterialTheme.typography.labelMedium, color = Color(0xFFFFD27A),
         )
     }

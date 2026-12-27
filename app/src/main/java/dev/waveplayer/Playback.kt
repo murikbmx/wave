@@ -32,6 +32,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import android.media.audiofx.LoudnessEnhancer
@@ -78,6 +80,9 @@ object Playback {
     val history = MutableStateFlow<List<Track>>(emptyList())
     /** Есть ли интернет. Без него играет только скачанное и сохранённое в кэше. */
     val online = MutableStateFlow(true)
+    /** Офлайн-режим включён вручную: [online] = false, даже если интернет есть. */
+    val offlineMode = MutableStateFlow(Prefs.offline)
+    private var hasNetwork = true
     /** Меняется при любом изменении очереди — экран очереди перечитывает её. */
     val queueVersion = MutableStateFlow(0)
     /** Вручную скачанные треки (альбомы, плейлисты, отдельные треки) с их данными. */
@@ -114,6 +119,9 @@ object Playback {
     private val failedDownloads = HashSet<String>()
     private lateinit var historyFile: File
     private lateinit var pinnedFile: File
+    private lateinit var likesFile: File
+    /** Список лайков ещё не обновлён с сервера (запустились без сети) — обновим, когда она появится. */
+    private var likesStale = true
     private lateinit var appContext: Context
     private var enhancer: LoudnessEnhancer? = null
     private var enhancerSession = C.AUDIO_SESSION_ID_UNSET
@@ -190,11 +198,26 @@ object Playback {
         history.value = runCatching { loadTracks(historyFile) }.getOrDefault(emptyList())
         pinnedFile = File(ctx.filesDir, "pinned.json")
         pinned.value = runCatching { loadTracks(pinnedFile) }.getOrDefault(emptyList()).associateBy { it.id }
+        likesFile = File(ctx.filesDir, "likes.json")
         watchNetwork(ctx)
         startVolumeLoop()
 
         loggedIn.value = Prefs.token != null
-        if (loggedIn.value) loadLikes()
+        scope.launch {
+            // Сначала список с диска — чтобы скачанное было видно и играло без интернета, потом свежий с сервера.
+            if (loggedIn.value) {
+                val saved = withContext(Dispatchers.IO) { runCatching { loadTracks(likesFile) }.getOrDefault(emptyList()) }
+                if (loggedIn.value && likes.value.isEmpty()) {
+                    likes.value = saved
+                    likedIds.value = saved.map { it.id }.toSet()
+                }
+                if (loggedIn.value) refreshLikes(quiet = saved.isNotEmpty())
+            }
+            likes.drop(1).collectLatest { list ->
+                delay(1_000) // список может меняться несколько раз подряд — пишем последний
+                withContext(Dispatchers.IO) { runCatching { saveTracks(likesFile, list) } }
+            }
+        }
     }
 
     /** Лежит ли в хранилище весь файл, от первого до последнего байта. */
@@ -307,8 +330,11 @@ object Playback {
             errorsInRow++
             val reason = error.cause?.message ?: error.errorCodeName
             messages.tryEmit("Не удалось воспроизвести трек: $reason")
-            if (errorsInRow < 4 && player.hasNextMediaItem()) {
-                player.seekToNextMediaItem()
+            // Без сети перескакиваем через нескачанные треки сразу к тому, что есть на телефоне.
+            val next = if (online.value) player.nextMediaItemIndex
+            else queue().drop(1).firstOrNull { playableOffline(it.second.id) }?.first ?: C.INDEX_UNSET
+            if (errorsInRow < 4 && next != C.INDEX_UNSET) {
+                player.seekTo(next, 0)
                 player.prepare()
                 player.play()
             }
@@ -363,7 +389,10 @@ object Playback {
         cancelSleep()
         likes.value = emptyList()
         likedIds.value = emptySet()
+        likesStale = true
+        likesFile.delete()
         loggedIn.value = false
+        setOfflineMode(false) // иначе не получится войти снова
     }
 
     private suspend fun uid(): Long {
@@ -381,6 +410,8 @@ object Playback {
 
     fun startArtistWave(a: Artist) = startStation("artist:${a.id}", "Волна по артисту ${a.name}")
 
+    private const val OFFLINE_WAVE = "Скачанное вперемешку"
+
     /** Запускает станцию; если она уже играет — пауза/продолжить. */
     fun startStation(st: String, title: String) {
         if (source.value == Source.WAVE && station.value == st && player.mediaItemCount > 0) {
@@ -389,7 +420,14 @@ object Playback {
         }
         if (waveLoading.value) return
         if (!online.value) {
-            messages.tryEmit("Волне нужен интернет. Без сети можно слушать скачанное")
+            val saved = downloadedTracks()
+            when {
+                st != YandexApi.WAVE || saved.isEmpty() ->
+                    messages.tryEmit("Волне нужен интернет. Без сети можно слушать скачанное")
+                // Вместо «Моей волны» — скачанное вперемешку; повторное нажатие — пауза/продолжить.
+                source.value == Source.QUEUE && sourceTitle.value == OFFLINE_WAVE && player.mediaItemCount > 0 -> togglePlay()
+                else -> playList(saved, 0, OFFLINE_WAVE, shuffled = true)
+            }
             return
         }
         waveLoading.value = true
@@ -437,6 +475,7 @@ object Playback {
 
     private fun loadMoreWave() {
         if (moreJob?.isActive == true) return
+        if (!online.value) { advanceAfterLoad = false; return }
         moreJob = scope.launch {
             try {
                 val st = station.value
@@ -644,7 +683,7 @@ object Playback {
         list.forEach { t ->
             arr.put(
                 JSONObject().put("id", t.id).put("album", t.albumId).put("title", t.title)
-                    .put("artists", t.artists).put("cover", t.coverUrl).put("dur", t.durationMs)
+                    .put("artists", t.artists).put("avail", t.available).put("cover", t.coverUrl).put("dur", t.durationMs)
                     .put("cutout", t.artistCutoutUrl)
                     .put("lyrics", t.hasLyrics).put("lufs", t.loudness).put("fadeEnd", t.fadeOutEndMs)
                     .put("artistIds", JSONArray(t.artistList.map { "${it.id}\t${it.name}\t${it.coverUrl.orEmpty()}" })),
@@ -670,7 +709,7 @@ object Playback {
                 coverUrl = o.s("cover"),
                 artistCutoutUrl = o.s("cutout"),
                 durationMs = o.optLong("dur"),
-                available = true,
+                available = o.optBoolean("avail", true),
                 hasLyrics = o.optBoolean("lyrics"),
                 loudness = o.optDouble("lufs").takeIf { !it.isNaN() },
                 fadeOutEndMs = o.optLong("fadeEnd").takeIf { it > 0 },
@@ -686,18 +725,37 @@ object Playback {
 
     private fun watchNetwork(ctx: Context) {
         val cm = ctx.getSystemService(ConnectivityManager::class.java)
-        fun check() {
-            val caps = cm.getNetworkCapabilities(cm.activeNetwork)
-            val now = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true &&
+        fun update(caps: NetworkCapabilities?) {
+            hasNetwork = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true &&
                 caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-            if (now && !online.value) scope.launch { failedDownloads.clear(); syncDownloads() }
-            online.value = now
+            applyOnline()
         }
-        check()
+        update(cm.getNetworkCapabilities(cm.activeNetwork))
         cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-            override fun onCapabilitiesChanged(n: Network, c: NetworkCapabilities) { scope.launch { check() } }
-            override fun onLost(n: Network) { scope.launch { check() } }
+            override fun onCapabilitiesChanged(n: Network, c: NetworkCapabilities) { scope.launch { update(c) } }
+            override fun onLost(n: Network) { scope.launch { update(null) } }
         })
+    }
+
+    private fun applyOnline() {
+        val now = hasNetwork && !Prefs.offline
+        val appeared = now && !online.value
+        online.value = now // до syncDownloads: без сети он сразу выходит
+        if (appeared) {
+            failedDownloads.clear()
+            syncDownloads()
+            if (loggedIn.value && likesStale) refreshLikes(quiet = true)
+        }
+    }
+
+    fun setOfflineMode(on: Boolean) {
+        Prefs.offline = on
+        offlineMode.value = on
+        if (on) {
+            downloadWriter?.cancel()
+            prefetchWriter?.cancel()
+        }
+        applyOnline()
     }
 
     /** Трек можно сыграть без интернета: скачан или целиком лежит в кэше. */
@@ -846,7 +904,10 @@ object Playback {
 
     // ---------- Мне нравится ----------
 
-    fun loadLikes() {
+    fun loadLikes() = refreshLikes(quiet = false)
+
+    /** [quiet] — не сообщать, что нет соединения: на экране уже есть список, сохранённый на телефоне. */
+    private fun refreshLikes(quiet: Boolean) {
         if (likesLoading.value) return
         likesLoading.value = true
         scope.launch {
@@ -863,11 +924,12 @@ object Playback {
                     if (firstLoad) likes.value = result.toList()
                 }
                 likes.value = result.toList()
+                likesStale = false
                 // Убираем загрузки треков, с которых сняли лайк в другом приложении.
                 (downloadedIds.value - likedIds.value - pinned.value.keys).forEach(::removeDownload)
                 syncDownloads()
             } catch (e: Exception) {
-                messages.emit(errText(e))
+                if (!quiet || e !is IOException) messages.emit(errText(e))
             } finally {
                 likesLoading.value = false
             }
@@ -1148,7 +1210,7 @@ object Playback {
 
     fun errText(e: Throwable): String = when (e) {
         is ApiException -> e.message ?: "Ошибка ${e.code}"
-        is IOException -> "Нет соединения с сервером"
+        is IOException -> if (Prefs.offline) "Включён офлайн-режим" else "Нет соединения с сервером"
         else -> e.message ?: e.toString()
     }
 }

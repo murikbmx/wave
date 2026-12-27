@@ -1079,6 +1079,16 @@ fun SettingsTab() {
     }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+        val offlineMode by Playback.offlineMode.collectAsState()
+        SwitchRow(
+            "Офлайн-режим",
+            "Играет только скачанное и сохранённое в кэше, музыка из интернета не загружается. Без сети включается сам.",
+            offlineMode,
+            Playback::setOfflineMode,
+        )
+
+        HorizontalDivider(Modifier.padding(vertical = 16.dp))
+
         Text("Качество воспроизведения", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Text(
             "Если у трека нет нужного качества, берётся ближайшее ниже. Уже скачанные треки играют из кэша в том качестве, в каком сохранены.",

@@ -24,6 +24,10 @@ class YandexApi(private val token: () -> String?) {
     val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
+        .addInterceptor { chain ->
+            if (Prefs.offline) throw java.io.IOException("Включён офлайн-режим")
+            chain.proceed(chain.request())
+        }
         .build()
 
     private fun request(url: String): Request.Builder {

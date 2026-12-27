@@ -52,6 +52,11 @@ object Prefs {
         get() = sp.getBoolean("downloadLikes", true)
         set(v) = sp.edit().putBoolean("downloadLikes", v).apply()
 
+    /** Офлайн-режим, включённый вручную: играет только то, что есть на телефоне. */
+    var offline: Boolean
+        get() = sp.getBoolean("offline", false)
+        set(v) = sp.edit().putBoolean("offline", v).apply()
+
     var saveFormat: SaveFormat
         get() = sp.getString("saveFormat", null)?.let { runCatching { SaveFormat.valueOf(it) }.getOrNull() }
             ?: if (sp.contains("saveFlac")) (if (sp.getBoolean("saveFlac", false)) SaveFormat.FLAC else SaveFormat.MP3) else SaveFormat.AUTO
